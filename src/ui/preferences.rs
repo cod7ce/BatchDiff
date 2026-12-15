@@ -2,10 +2,11 @@ use std::process::Command;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Resource,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, img, linear_color_stop,
-    linear_gradient, px, rgb, svg,
+    AnyElement, Context, ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Resource, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
+use gpui_component::input::Input;
 
 use crate::locale::{Language, is_zh, t};
 use crate::theme::Palette;
@@ -24,6 +25,7 @@ impl BatchDiffWorkspace {
 
         div()
             .id("preferences-backdrop")
+            .occlude()
             .absolute()
             .top(px(0.0))
             .left(px(0.0))
@@ -86,6 +88,12 @@ impl BatchDiffWorkspace {
                                 cx,
                             ))
                             .child(self.render_pref_nav_item(
+                                PreferencesTab::AutoMatch,
+                                "auto-match",
+                                t("Auto-Match"),
+                                cx,
+                            ))
+                            .child(self.render_pref_nav_item(
                                 PreferencesTab::Updates,
                                 "updates",
                                 t("Updates"),
@@ -118,6 +126,7 @@ impl BatchDiffWorkspace {
                                             .text_color(Palette::text_primary())
                                             .child(match active_tab {
                                                 PreferencesTab::Appearance => t("Appearance"),
+                                                PreferencesTab::AutoMatch => t("Auto-Match Rules"),
                                                 PreferencesTab::Updates => t("Updates"),
                                             }),
                                     )
@@ -156,6 +165,9 @@ impl BatchDiffWorkspace {
                                     .child(match active_tab {
                                         PreferencesTab::Appearance => {
                                             self.render_appearance_tab(is_dark, cx).into_any_element()
+                                        }
+                                        PreferencesTab::AutoMatch => {
+                                            self.render_auto_match_tab(is_dark, cx).into_any_element()
                                         }
                                         PreferencesTab::Updates => {
                                             self.render_updates_tab(is_dark, cx).into_any_element()
@@ -201,8 +213,11 @@ impl BatchDiffWorkspace {
             })
             .flex()
             .items_center()
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.preferences_tab = tab;
+                if tab == PreferencesTab::AutoMatch {
+                    this.prepare_auto_match_prefs(window, cx);
+                }
                 cx.notify();
             }))
             .child(
@@ -831,6 +846,926 @@ impl BatchDiffWorkspace {
                         format!("Update Feed: {FEED_URL}")
                     })
                     .child(t("Updates use the same release flow as MonoTerm: scripts/package-release.sh builds a signed archive and appcast.xml for GitHub Releases.")),
+            )
+    }
+
+    fn render_template_tokens(template: &str) -> Vec<AnyElement> {
+        let parts: Vec<&str> = template
+            .trim()
+            .split('/')
+            .enumerate()
+            .filter(|(idx, s)| *idx == 0 || !s.is_empty())
+            .map(|(_, s)| s)
+            .collect();
+        let mut out: Vec<AnyElement> = Vec::with_capacity(parts.len() * 2);
+        for (idx, seg) in parts.iter().enumerate() {
+            if idx > 0 {
+                out.push(
+                    div()
+                        .px(px(1.5))
+                        .font_family("Menlo")
+                        .text_size(px(10.5))
+                        .text_color(Palette::text_dim())
+                        .child("/")
+                        .into_any_element(),
+                );
+            }
+            let el = match *seg {
+                "{repo}" => div()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .rounded(px(4.0))
+                    .bg(Palette::remote_ahead_bg())
+                    .border_1()
+                    .border_color(Palette::remote_ahead_border())
+                    .font_family("Menlo")
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Palette::remote_ahead_text())
+                    .child("{repo}")
+                    .into_any_element(),
+                "{iteration}" => div()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .rounded(px(4.0))
+                    .bg(Palette::add_row_bg())
+                    .border_1()
+                    .border_color(Palette::reviewed_border())
+                    .font_family("Menlo")
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Palette::tree_add())
+                    .child("{iteration}")
+                    .into_any_element(),
+                "*" => div()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .rounded(px(4.0))
+                    .bg(Palette::remote_behind_bg())
+                    .border_1()
+                    .border_color(Palette::remote_behind_border())
+                    .font_family("Menlo")
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Palette::remote_behind_text())
+                    .child("*")
+                    .into_any_element(),
+                other => div()
+                    .font_family("Menlo")
+                    .text_size(px(10.5))
+                    .text_color(Palette::text_secondary())
+                    .child(other.to_string())
+                    .into_any_element(),
+            };
+            out.push(el);
+        }
+        out
+    }
+
+    fn render_auto_match_tab(&self, _is_dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let rules = self.store.auto_match_rules.clone();
+        let editing_id = self.editing_rule_id.clone();
+        let current_tpl = self.rule_template_input.read(cx).value().to_string();
+        let preview = self.rule_preview.clone();
+        let can_delete = rules.len() > 1;
+
+        let editor_heading = match editing_id
+            .as_ref()
+            .and_then(|eid| rules.iter().find(|r| &r.id == eid))
+        {
+            Some(r) => format!("{} · {}", t("Edit Rule"), r.name),
+            None => t("New Auto-Match Rule").to_string(),
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            // 1. Configured Rules List
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_secondary())
+                                    .child(t(
+                                        "Configured rules (scanned in order, merging same-named batches)",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-new-rule")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.5))
+                                    .bg(Palette::accent_soft_bg())
+                                    .border_1()
+                                    .border_color(Palette::accent_soft_border())
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(Palette::accent_text())
+                                    .hover(|s| s.bg(Palette::seg_active_bg()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_new_rule_draft(window, cx);
+                                    }))
+                                    .child(t("+ New Rule")),
+                            ),
+                    )
+                    .children(rules.into_iter().enumerate().map(|(ix, rule)| {
+                        let is_editing = editing_id.as_deref() == Some(rule.id.as_str());
+                        let rule_for_click = rule.clone();
+                        let rid_toggle = rule.id.clone();
+                        let rid_del = rule.id.clone();
+                        let (b_cnt, r_cnt) = self
+                            .rule_hit_counts
+                            .get(&rule.id)
+                            .copied()
+                            .unwrap_or((0, 0));
+                        let hits_label = if !rule.enabled {
+                            t("Disabled").to_string()
+                        } else if is_zh() {
+                            format!("{b_cnt} 批次 · {r_cnt} 仓库")
+                        } else {
+                            format!("{b_cnt} batches · {r_cnt} repos")
+                        };
+
+                        div()
+                            .id(SharedString::from(format!("rule-card-{ix}")))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(if is_editing {
+                                Palette::seg_active_bg()
+                            } else {
+                                Palette::subbar_bg()
+                            })
+                            .border_1()
+                            .border_color(if is_editing {
+                                Palette::seg_active_border()
+                            } else {
+                                Palette::border()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| {
+                                if is_editing {
+                                    s
+                                } else {
+                                    s.bg(Palette::row_hover())
+                                }
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(9.0))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.load_rule_into_editor(&rule_for_click, window, cx);
+                            }))
+                            // Enable / disable toggle switch
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("rule-toggle-{ix}")))
+                                    .w(px(28.0))
+                                    .h(px(16.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(if rule.enabled {
+                                        Palette::accent()
+                                    } else {
+                                        Palette::control_bg()
+                                    })
+                                    .border_1()
+                                    .border_color(if rule.enabled {
+                                        Palette::accent()
+                                    } else {
+                                        Palette::border_strong()
+                                    })
+                                    .p(px(2.0))
+                                    .flex()
+                                    .items_center()
+                                    .when(rule.enabled, |el| el.justify_end())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_rule_enabled(&rid_toggle, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(10.0))
+                                            .rounded_full()
+                                            .bg(rgba(0xffffffff)),
+                                    ),
+                            )
+                            // Rule title + tokenized template
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .when(!rule.enabled, |el| el.opacity(0.55))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(Palette::text_primary())
+                                                    .truncate()
+                                                    .child(rule.name.clone()),
+                                            )
+                                            .when(!rule.display_prefix.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(px(4.5))
+                                                        .py(px(0.5))
+                                                        .rounded(px(3.5))
+                                                        .bg(Palette::remote_local_bg())
+                                                        .text_size(px(9.0))
+                                                        .text_color(Palette::remote_local_text())
+                                                        .child(rule.display_prefix.clone()),
+                                                )
+                                            })
+                                            .when(!rule.exclude_patterns.is_empty(), |el| {
+                                                let n = rule.exclude_patterns.len();
+                                                el.child(
+                                                    div()
+                                                        .px(px(4.5))
+                                                        .py(px(0.5))
+                                                        .rounded(px(3.5))
+                                                        .bg(Palette::control_bg())
+                                                        .text_size(px(9.0))
+                                                        .text_color(Palette::text_muted())
+                                                        .child(if is_zh() {
+                                                            format!("忽略 {n}")
+                                                        } else {
+                                                            format!("excl {n}")
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .gap(px(1.5))
+                                            .children(Self::render_template_tokens(&rule.template)),
+                                    ),
+                            )
+                            // Hit count pill + optional delete
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.5))
+                                            .bg(if rule.enabled {
+                                                Palette::add_row_bg()
+                                            } else {
+                                                Palette::control_bg()
+                                            })
+                                            .border_1()
+                                            .border_color(if rule.enabled {
+                                                Palette::reviewed_border()
+                                            } else {
+                                                Palette::border()
+                                            })
+                                            .font_family("Menlo")
+                                            .text_size(px(9.5))
+                                            .text_color(if rule.enabled {
+                                                Palette::tree_add()
+                                            } else {
+                                                Palette::text_dim()
+                                            })
+                                            .child(hits_label),
+                                    )
+                                    .when(can_delete, |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!("rule-del-{ix}")))
+                                                .w(px(20.0))
+                                                .h(px(20.0))
+                                                .rounded(px(4.5))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(12.0))
+                                                .text_color(Palette::text_dim())
+                                                .hover(|s| {
+                                                    s.bg(Palette::del_row_bg())
+                                                        .text_color(Palette::del_text())
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.delete_rule_by_id(&rid_del, window, cx);
+                                                }))
+                                                .child("×"),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+            // 2. Request-style Rule Editor
+            .child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(9.0))
+                    .bg(Palette::subbar_bg())
+                    .border_1()
+                    .border_color(Palette::border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    // Editor heading + quick presets
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_primary())
+                                    .child(editor_heading),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(self.render_rule_preset_btn(
+                                        "preset-t3",
+                                        t("T3 Default"),
+                                        "~/.t3/worktrees/{repo}/{iteration}",
+                                        cx,
+                                    ))
+                                    .child(self.render_rule_preset_btn(
+                                        "preset-iter",
+                                        t("Iter First"),
+                                        "~/worktrees/{iteration}/{repo}",
+                                        cx,
+                                    ))
+                                    .child(self.render_rule_preset_btn(
+                                        "preset-branch",
+                                        t("By Branch"),
+                                        "~/Workspace/*/{repo}",
+                                        cx,
+                                    )),
+                            ),
+                    )
+                    // PATH URL-bar style input
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .rounded(px(6.5))
+                            .bg(Palette::input_bg())
+                            .border_1()
+                            .border_color(Palette::accent_soft_border())
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .px(px(8.0))
+                                    .bg(Palette::accent_soft_bg())
+                                    .border_r_1()
+                                    .border_color(Palette::border_subtle())
+                                    .flex()
+                                    .items_center()
+                                    .font_family("Menlo")
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::accent_text())
+                                    .flex_shrink_0()
+                                    .child("PATH"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(8.0))
+                                    .child(
+                                        Input::new(&self.rule_template_input)
+                                            .appearance(false)
+                                            .px_0()
+                                            .py_0()
+                                            .h_full()
+                                            .text_size(px(12.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-rule-browse")
+                                    .h_full()
+                                    .px(px(9.0))
+                                    .bg(Palette::control_bg())
+                                    .border_l_1()
+                                    .border_color(Palette::border_subtle())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Palette::control_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(10.5))
+                                    .text_color(Palette::text_secondary())
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse_folder_for_rule(window, cx);
+                                    }))
+                                    .child(t("Browse…")),
+                            ),
+                    )
+                    // Variable insert chips + live tokenized preview
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Palette::text_muted())
+                                            .child(t("Insert variable:")),
+                                    )
+                                    .child(self.render_var_insert_chip(
+                                        "ins-repo",
+                                        "{repo}",
+                                        Palette::remote_ahead_bg(),
+                                        Palette::remote_ahead_border(),
+                                        Palette::remote_ahead_text(),
+                                        cx,
+                                    ))
+                                    .child(self.render_var_insert_chip(
+                                        "ins-iter",
+                                        "{iteration}",
+                                        Palette::add_row_bg(),
+                                        Palette::reviewed_border(),
+                                        Palette::tree_add(),
+                                        cx,
+                                    ))
+                                    .child(self.render_var_insert_chip(
+                                        "ins-wild",
+                                        "*",
+                                        Palette::remote_behind_bg(),
+                                        Palette::remote_behind_border(),
+                                        Palette::remote_behind_text(),
+                                        cx,
+                                    )),
+                            )
+                            .when(!current_tpl.trim().is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(1.5))
+                                        .children(Self::render_template_tokens(&current_tpl)),
+                                )
+                            }),
+                    )
+                    // Extracted Variables semantics table
+                    .child(
+                        div()
+                            .rounded(px(6.5))
+                            .bg(Palette::input_bg())
+                            .border_1()
+                            .border_color(Palette::border_subtle())
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(4.5))
+                                    .bg(Palette::control_bg())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(9.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_muted())
+                                    .child(div().w(px(86.0)).child(t("Path Variable")))
+                                    .child(div().flex_1().child(t("Mapping & Example"))),
+                            )
+                            .when(preview.has_repo, |el| {
+                                el.child(self.render_var_param_row(
+                                    "{repo}",
+                                    Palette::remote_ahead_bg(),
+                                    Palette::remote_ahead_border(),
+                                    Palette::remote_ahead_text(),
+                                    t("Repository name (verified via .git)"),
+                                    "ones-project-api",
+                                ))
+                            })
+                            .child(if preview.has_iteration {
+                                self.render_var_param_row(
+                                    "{iteration}",
+                                    Palette::add_row_bg(),
+                                    Palette::reviewed_border(),
+                                    Palette::tree_add(),
+                                    t("Batch grouping key (merged across repos)"),
+                                    "p5056 → P5056",
+                                )
+                            } else {
+                                self.render_var_param_row(
+                                    "{branch}",
+                                    Palette::remote_local_bg(),
+                                    Palette::remote_local_border(),
+                                    Palette::remote_local_text(),
+                                    t("No {iteration} — auto-grouped by Git branch"),
+                                    "feat/p5056",
+                                )
+                            })
+                            .when(preview.has_wildcard, |el| {
+                                el.child(self.render_var_param_row(
+                                    "*",
+                                    Palette::remote_behind_bg(),
+                                    Palette::remote_behind_border(),
+                                    Palette::remote_behind_text(),
+                                    t("Matches any single directory level"),
+                                    "Work / Personal",
+                                ))
+                            }),
+                    )
+                    // Rule Name + Display Prefix (2-column compact row)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Palette::text_muted())
+                                            .child(t("Rule Name")),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(26.0))
+                                            .px(px(8.0))
+                                            .rounded(px(5.5))
+                                            .bg(Palette::input_bg())
+                                            .border_1()
+                                            .border_color(Palette::border())
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                Input::new(&self.rule_name_input)
+                                                    .appearance(false)
+                                                    .px_0()
+                                                    .py_0()
+                                                    .h_full()
+                                                    .text_size(px(12.0)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(160.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Palette::text_muted())
+                                            .child(t("Display Prefix (optional)")),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(26.0))
+                                            .px(px(8.0))
+                                            .rounded(px(5.5))
+                                            .bg(Palette::input_bg())
+                                            .border_1()
+                                            .border_color(Palette::border())
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                Input::new(&self.rule_prefix_input)
+                                                    .appearance(false)
+                                                    .px_0()
+                                                    .py_0()
+                                                    .h_full()
+                                                    .text_size(px(12.0)),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // Exclude Patterns row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::text_muted())
+                                    .child(t("Exclude Patterns (optional, comma-separated)")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.5))
+                                    .bg(Palette::input_bg())
+                                    .border_1()
+                                    .border_color(Palette::border())
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Input::new(&self.rule_exclude_input)
+                                            .appearance(false)
+                                            .px_0()
+                                            .py_0()
+                                            .h_full()
+                                            .text_size(px(12.0)),
+                                    ),
+                            ),
+                    )
+                    // Live Match Preview Box
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(6.5))
+                            .bg(if preview.valid {
+                                Palette::add_row_bg()
+                            } else {
+                                Palette::remote_behind_bg()
+                            })
+                            .border_1()
+                            .border_color(if preview.valid {
+                                Palette::reviewed_border()
+                            } else {
+                                Palette::remote_behind_border()
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if preview.valid {
+                                        Palette::tree_add()
+                                    } else {
+                                        Palette::remote_behind_text()
+                                    })
+                                    .child(if preview.valid {
+                                        if is_zh() {
+                                            format!(
+                                                "✓ 规则有效 · 实时命中 {} 个批次 / {} 个仓库",
+                                                preview.batch_count, preview.repo_count
+                                            )
+                                        } else {
+                                            format!(
+                                                "✓ Valid · Matched {} batch(es) / {} repo(s)",
+                                                preview.batch_count, preview.repo_count
+                                            )
+                                        }
+                                    } else {
+                                        format!(
+                                            "⚠ {}",
+                                            preview.error.as_deref().unwrap_or("Invalid template")
+                                        )
+                                    })
+                                    .when(preview.valid, |el| {
+                                        el.child(
+                                            div()
+                                                .font_family("Menlo")
+                                                .text_size(px(9.5))
+                                                .child(if preview.has_iteration {
+                                                    if is_zh() {
+                                                        "分组键: {iteration}"
+                                                    } else {
+                                                        "Group: {iteration}"
+                                                    }
+                                                } else if is_zh() {
+                                                    "分组键: {branch}"
+                                                } else {
+                                                    "Group: {branch}"
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .children(preview.samples.into_iter().map(|(path_s, batch_s)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .font_family("Menlo")
+                                    .text_size(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(Palette::text_secondary())
+                                            .child(path_s),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(Palette::tree_add())
+                                            .child(format!("→ {batch_s}")),
+                                    )
+                            })),
+                    )
+                    // Footer actions
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .id("btn-reset-rules")
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.5))
+                                    .border_1()
+                                    .border_color(Palette::border())
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(Palette::text_muted())
+                                    .hover(|s| {
+                                        s.bg(Palette::row_hover())
+                                            .text_color(Palette::text_primary())
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.reset_rules_to_default(window, cx);
+                                    }))
+                                    .child(t("Reset Default")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-save-rule")
+                                    .px(px(12.0))
+                                    .py(px(4.5))
+                                    .rounded(px(6.0))
+                                    .bg(Palette::accent())
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba(0xffffffff))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_editing_rule(window, cx);
+                                    }))
+                                    .child(t("Save & Apply")),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_rule_preset_btn(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        template: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .px(px(6.5))
+            .py(px(2.0))
+            .rounded(px(4.5))
+            .bg(Palette::input_bg())
+            .border_1()
+            .border_color(Palette::border())
+            .cursor_pointer()
+            .text_size(px(9.5))
+            .text_color(Palette::text_muted())
+            .hover(|s| {
+                s.bg(Palette::control_hover())
+                    .text_color(Palette::text_primary())
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_rule_preset(template, window, cx);
+            }))
+            .child(label)
+    }
+
+    fn render_var_insert_chip(
+        &self,
+        id: &'static str,
+        token: &'static str,
+        bg: gpui::Hsla,
+        border: gpui::Hsla,
+        fg: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .px(px(6.5))
+            .py(px(2.0))
+            .rounded(px(4.5))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .cursor_pointer()
+            .font_family("Menlo")
+            .text_size(px(10.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(fg)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.insert_rule_variable(token, window, cx);
+            }))
+            .child(format!("+ {token}"))
+    }
+
+    fn render_var_param_row(
+        &self,
+        token: &'static str,
+        bg: gpui::Hsla,
+        border: gpui::Hsla,
+        fg: gpui::Hsla,
+        desc: &'static str,
+        example: &'static str,
+    ) -> impl IntoElement {
+        div()
+            .px(px(9.0))
+            .py(px(5.0))
+            .border_t_1()
+            .border_color(Palette::border_subtle())
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div().w(px(86.0)).flex_shrink_0().flex().child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(0.5))
+                        .rounded(px(4.0))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .font_family("Menlo")
+                        .text_size(px(9.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(token),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(10.5))
+                    .text_color(Palette::text_secondary())
+                    .truncate()
+                    .child(desc),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family("Menlo")
+                    .text_size(px(9.5))
+                    .text_color(Palette::text_muted())
+                    .child(example),
             )
     }
 }

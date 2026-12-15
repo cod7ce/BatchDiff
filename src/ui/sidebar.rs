@@ -458,7 +458,14 @@ impl BatchDiffWorkspace {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&self.filter_input).appearance(false)),
+                                    .child(
+                                        Input::new(&self.filter_input)
+                                            .appearance(false)
+                                            .px_0()
+                                            .py_0()
+                                            .h_full()
+                                            .text_size(px(12.0)),
+                                    ),
                             )
                             .child(
                                 div()

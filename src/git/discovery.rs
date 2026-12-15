@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,13 +6,9 @@ use rayon::prelude::*;
 
 use crate::git::status::inspect_repo;
 use crate::model::{
-    BatchOrigin, CustomGroup, DiffScope, ScannedRepoCandidate, WorktreeBatch, WorktreeRepo,
+    AutoMatchRule, BatchOrigin, CustomGroup, DiffScope, ScannedRepoCandidate, WorktreeBatch,
+    WorktreeRepo,
 };
-
-/// Default t3 multi-repo worktree root: `~/.t3/worktrees`.
-pub fn default_worktrees_root() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".t3").join("worktrees"))
-}
 
 /// Candidate worktree entry before git status inspection.
 #[derive(Debug, Clone)]
@@ -21,7 +17,408 @@ pub struct DiscoveredWorktree {
     pub batch_display: String,
     pub repo_name: String,
     pub worktree_name: String,
+    pub source_label: String,
     pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateSegment {
+    Literal(String),
+    Repo,
+    Iteration,
+    Wildcard,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedRuleTemplate {
+    pub base_dir: PathBuf,
+    pub segments: Vec<TemplateSegment>,
+    pub has_repo: bool,
+    pub has_iteration: bool,
+    pub has_wildcard: bool,
+}
+
+/// Fast, filesystem-only preview result for a single `AutoMatchRule` in Preferences.
+#[derive(Debug, Clone, Default)]
+pub struct RulePreviewResult {
+    pub valid: bool,
+    pub error: Option<String>,
+    pub has_repo: bool,
+    pub has_iteration: bool,
+    pub has_wildcard: bool,
+    pub batch_count: usize,
+    pub repo_count: usize,
+    pub samples: Vec<(String, String)>,
+}
+
+/// Expand leading `~` or `~/` to the user's `HOME` directory.
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Parse and validate a path-variable auto-match template such as
+/// `~/.t3/worktrees/{repo}/{iteration}` or `~/Workspace/*/{repo}`.
+pub fn parse_rule_template(template: &str) -> Result<ParsedRuleTemplate, String> {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return Err("Template path cannot be empty".to_string());
+    }
+
+    let expanded = expand_tilde(trimmed);
+    let normalized = expanded.to_string_lossy().replace('\\', "/");
+    let is_abs = normalized.starts_with('/');
+
+    let raw_parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_parts.is_empty() {
+        return Err("Template path must specify a base directory".to_string());
+    }
+
+    let mut base_parts: Vec<&str> = Vec::new();
+    let mut segments: Vec<TemplateSegment> = Vec::new();
+    let mut seen_dynamic = false;
+    let mut has_repo = false;
+    let mut has_iteration = false;
+    let mut has_wildcard = false;
+
+    for part in raw_parts {
+        let seg = match part {
+            "{repo}" => {
+                if has_repo {
+                    return Err("Duplicate `{repo}` variable in template".to_string());
+                }
+                has_repo = true;
+                seen_dynamic = true;
+                Some(TemplateSegment::Repo)
+            }
+            "{iteration}" => {
+                if has_iteration {
+                    return Err("Duplicate `{iteration}` variable in template".to_string());
+                }
+                has_iteration = true;
+                seen_dynamic = true;
+                Some(TemplateSegment::Iteration)
+            }
+            "*" => {
+                has_wildcard = true;
+                seen_dynamic = true;
+                Some(TemplateSegment::Wildcard)
+            }
+            other if other.starts_with('{') && other.ends_with('}') => {
+                return Err(format!(
+                    "Unknown variable `{other}` (supported: {{repo}}, {{iteration}}, *)"
+                ));
+            }
+            literal => {
+                if seen_dynamic {
+                    Some(TemplateSegment::Literal(literal.to_string()))
+                } else {
+                    base_parts.push(literal);
+                    None
+                }
+            }
+        };
+        if let Some(s) = seg {
+            segments.push(s);
+        }
+    }
+
+    if base_parts.is_empty() {
+        return Err("Template must start with a concrete directory (e.g. ~/Workspace)".to_string());
+    }
+    if segments.is_empty() {
+        return Err("Include at least one variable such as {repo}, {iteration}, or *".to_string());
+    }
+
+    let mut base_dir = if is_abs {
+        PathBuf::from("/")
+    } else {
+        PathBuf::new()
+    };
+    for p in base_parts {
+        base_dir.push(p);
+    }
+
+    Ok(ParsedRuleTemplate {
+        base_dir,
+        segments,
+        has_repo,
+        has_iteration,
+        has_wildcard,
+    })
+}
+
+/// Match a simple case-insensitive glob pattern supporting `*` wildcards.
+pub fn matches_exclude_pattern(value: &str, pattern: &str) -> bool {
+    let pat = pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() {
+        return false;
+    }
+    let val = value.to_ascii_lowercase();
+    if !pat.contains('*') {
+        return val == pat;
+    }
+    let parts: Vec<&str> = pat.split('*').collect();
+    let mut pos = 0usize;
+    let first_anchored = !pat.starts_with('*');
+    let last_anchored = !pat.ends_with('*');
+
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if idx == 0 && first_anchored {
+            if !val.starts_with(part) {
+                return false;
+            }
+            pos = part.len();
+        } else if idx + 1 == parts.len() && last_anchored {
+            if pos > val.len() || !val[pos..].ends_with(part) {
+                return false;
+            }
+            pos = val.len();
+        } else if let Some(found) = val[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_excluded(value: &str, excludes: &[String]) -> bool {
+    excludes
+        .iter()
+        .any(|pat| matches_exclude_pattern(value, pat))
+}
+
+/// Parse comma-separated exclude input into a clean Vec of non-empty patterns.
+pub fn parse_exclude_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '，', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Fast local `.git/HEAD` reader (supports both normal repos and linked worktree `.git` files)
+/// without spawning a `git` subprocess.
+fn read_git_branch_fast(repo_path: &Path) -> Option<String> {
+    let dot_git = repo_path.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let line = content.lines().next()?.trim();
+        let rel = line.strip_prefix("gitdir:")?.trim();
+        let p = PathBuf::from(rel);
+        if p.is_absolute() {
+            p
+        } else {
+            repo_path.join(p)
+        }
+    } else {
+        return None;
+    };
+
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+        Some(branch.to_string())
+    } else if trimmed.len() >= 7 {
+        Some(trimmed[..7].to_string())
+    } else {
+        None
+    }
+}
+
+fn collect_candidates_for_rule(
+    rule: &AutoMatchRule,
+    parsed: &ParsedRuleTemplate,
+) -> Vec<DiscoveredWorktree> {
+    if !parsed.base_dir.is_dir() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let rule_source = rule.template.trim().to_string();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        cur: &Path,
+        segs: &[TemplateSegment],
+        cap_repo: Option<String>,
+        cap_iter: Option<String>,
+        rule: &AutoMatchRule,
+        rule_source: &str,
+        out: &mut Vec<DiscoveredWorktree>,
+    ) {
+        let Some((first, rest)) = segs.split_first() else {
+            if !is_git_worktree(cur) {
+                return;
+            }
+            let leaf = cur
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "repo".to_string());
+            let repo_name = cap_repo.unwrap_or_else(|| leaf.clone());
+            let raw_group = cap_iter
+                .or_else(|| read_git_branch_fast(cur))
+                .unwrap_or_else(|| leaf.clone());
+
+            if is_excluded(&repo_name, &rule.exclude_patterns)
+                || is_excluded(&raw_group, &rule.exclude_patterns)
+            {
+                return;
+            }
+
+            let prefix = rule.display_prefix.trim();
+            let batch_display = if prefix.is_empty() {
+                raw_group.clone()
+            } else {
+                format!("{prefix} {raw_group}")
+            };
+            let batch_id = if prefix.is_empty() {
+                raw_group.to_lowercase()
+            } else {
+                format!("{}:{}", prefix.to_lowercase(), raw_group.to_lowercase())
+            };
+
+            out.push(DiscoveredWorktree {
+                batch_id,
+                batch_display,
+                repo_name,
+                worktree_name: raw_group,
+                source_label: rule_source.to_string(),
+                path: cur.to_path_buf(),
+            });
+            return;
+        };
+
+        match first {
+            TemplateSegment::Literal(lit) => {
+                let next = cur.join(lit);
+                if next.is_dir() {
+                    walk(&next, rest, cap_repo, cap_iter, rule, rule_source, out);
+                }
+            }
+            TemplateSegment::Repo | TemplateSegment::Iteration | TemplateSegment::Wildcard => {
+                let Ok(entries) = fs::read_dir(cur) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let next = entry.path();
+                    if !next.is_dir() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if is_skip_scan_dir(&name) || is_excluded(&name, &rule.exclude_patterns) {
+                        continue;
+                    }
+                    let next_repo = match first {
+                        TemplateSegment::Repo => Some(name.clone()),
+                        _ => cap_repo.clone(),
+                    };
+                    let next_iter = match first {
+                        TemplateSegment::Iteration => Some(name.clone()),
+                        _ => cap_iter.clone(),
+                    };
+                    walk(&next, rest, next_repo, next_iter, rule, rule_source, out);
+                }
+            }
+        }
+    }
+
+    walk(
+        &parsed.base_dir,
+        &parsed.segments,
+        None,
+        None,
+        rule,
+        &rule_source,
+        &mut out,
+    );
+    out
+}
+
+/// Fast filesystem-only match preview for a rule inside Preferences.
+pub fn preview_rule_matches(rule: &AutoMatchRule) -> RulePreviewResult {
+    let parsed = match parse_rule_template(&rule.template) {
+        Ok(p) => p,
+        Err(err) => {
+            return RulePreviewResult {
+                valid: false,
+                error: Some(err),
+                ..Default::default()
+            };
+        }
+    };
+
+    if !parsed.base_dir.is_dir() {
+        return RulePreviewResult {
+            valid: false,
+            error: Some(format!(
+                "Directory not found: {}",
+                shorten_home(&parsed.base_dir)
+            )),
+            has_repo: parsed.has_repo,
+            has_iteration: parsed.has_iteration,
+            has_wildcard: parsed.has_wildcard,
+            ..Default::default()
+        };
+    }
+
+    let cands = collect_candidates_for_rule(rule, &parsed);
+    let mut batches: HashSet<String> = HashSet::new();
+    let mut samples: Vec<(String, String)> = Vec::new();
+    for c in &cands {
+        batches.insert(c.batch_id.clone());
+        if samples.len() < 3 {
+            samples.push((shorten_home(&c.path), c.batch_display.clone()));
+        }
+    }
+
+    RulePreviewResult {
+        valid: true,
+        error: None,
+        has_repo: parsed.has_repo,
+        has_iteration: parsed.has_iteration,
+        has_wildcard: parsed.has_wildcard,
+        batch_count: batches.len(),
+        repo_count: cands.len(),
+        samples,
+    }
+}
+
+/// Discover multi-repo batches across all enabled `AutoMatchRule`s, merging batches with the same ID.
+pub fn discover_batches_from_rules(rules: &[AutoMatchRule]) -> Vec<WorktreeBatch> {
+    let mut all_candidates: Vec<DiscoveredWorktree> = Vec::new();
+    let mut seen: HashSet<(String, PathBuf)> = HashSet::new();
+
+    for rule in rules.iter().filter(|r| r.enabled) {
+        let Ok(parsed) = parse_rule_template(&rule.template) else {
+            continue;
+        };
+        for cand in collect_candidates_for_rule(rule, &parsed) {
+            let dedup_key = (cand.batch_id.clone(), cand.path.clone());
+            if seen.insert(dedup_key) {
+                all_candidates.push(cand);
+            }
+        }
+    }
+
+    build_batches_from_candidates(all_candidates)
 }
 
 /// Check if a directory looks like a git repository or linked worktree (`.git` file or dir).
@@ -30,6 +427,7 @@ pub fn is_git_worktree(path: &Path) -> bool {
 }
 
 /// Scan `<root>/<repo>/<worktree>` and group all valid git worktrees by normalized `<worktree>` name.
+#[cfg(test)]
 pub fn discover_batches_in_root(root: &Path) -> Vec<WorktreeBatch> {
     let Ok(repo_entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -63,14 +461,15 @@ pub fn discover_batches_in_root(root: &Path) -> Vec<WorktreeBatch> {
                     batch_id,
                     batch_display: wt_name.clone(),
                     repo_name: repo_name.clone(),
-                    worktree_name: wt_name,
+                    worktree_name: wt_name.clone(),
+                    source_label: format!("{}/*/{wt_name}", shorten_home(root)),
                     path: wt_path,
                 });
             }
         }
     }
 
-    build_batches_from_candidates(discovered, root)
+    build_batches_from_candidates(discovered)
 }
 
 /// Build a single custom batch from explicit CLI paths (e.g. `batchdiff /path/a /path/b`).
@@ -253,10 +652,7 @@ pub fn shorten_home(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn build_batches_from_candidates(
-    candidates: Vec<DiscoveredWorktree>,
-    root: &Path,
-) -> Vec<WorktreeBatch> {
+fn build_batches_from_candidates(candidates: Vec<DiscoveredWorktree>) -> Vec<WorktreeBatch> {
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -274,21 +670,18 @@ fn build_batches_from_candidates(
         })
         .collect();
 
-    let mut grouped: BTreeMap<String, (String, Vec<WorktreeRepo>)> = BTreeMap::new();
+    let mut grouped: BTreeMap<String, (String, String, Vec<WorktreeRepo>)> = BTreeMap::new();
     for (cand, repo) in inspected {
         let entry = grouped
             .entry(cand.batch_id)
-            .or_insert_with(|| (cand.batch_display, Vec::new()));
-        entry.1.push(repo);
+            .or_insert_with(|| (cand.batch_display, cand.source_label, Vec::new()));
+        entry.2.push(repo);
     }
-
-    let root_display = shorten_home(root);
 
     let mut batches: Vec<WorktreeBatch> = grouped
         .into_iter()
-        .map(|(id, (display_name, mut repos))| {
+        .map(|(id, (display_name, source_label, mut repos))| {
             sort_repos(&mut repos);
-            let source_label = format!("{root_display}/*/{display_name}");
             WorktreeBatch {
                 id,
                 display_name,
@@ -359,6 +752,75 @@ mod tests {
         assert!(!is_git_worktree(&tmp.join("P5056-diffs")));
         let batches = discover_batches_in_root(&tmp);
         assert!(batches.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn matches_variable_templates_excludes_and_prefix() {
+        let tmp = std::env::temp_dir().join(format!(
+            "batchdiff-rules-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        // Layout 1: <tmp>/t3/<repo>/<iteration>
+        let r1 = tmp.join("t3/api-core/P5056");
+        let r2 = tmp.join("t3/web-app/P5056");
+        let r_excl = tmp.join("t3/api-core/temp-exp");
+        for p in [&r1, &r2, &r_excl] {
+            fs::create_dir_all(p.join(".git")).unwrap();
+            fs::write(p.join(".git/HEAD"), "ref: refs/heads/p5056\n").unwrap();
+        }
+
+        // Layout 2: <tmp>/iter/<iteration>/<repo>
+        let r3 = tmp.join("iter/sprint-9/worker");
+        fs::create_dir_all(r3.join(".git")).unwrap();
+        fs::write(r3.join(".git/HEAD"), "ref: refs/heads/sprint-9\n").unwrap();
+
+        // Layout 3: <tmp>/ws/*/<repo> (no {iteration} -> group by git branch)
+        let r4 = tmp.join("ws/team-a/svc-auth");
+        fs::create_dir_all(r4.join(".git")).unwrap();
+        fs::write(r4.join(".git/HEAD"), "ref: refs/heads/feat/oauth\n").unwrap();
+
+        let rule1 = AutoMatchRule {
+            id: "r1".into(),
+            name: "T3".into(),
+            template: format!("{}/t3/{{repo}}/{{iteration}}", tmp.display()),
+            enabled: true,
+            exclude_patterns: vec!["temp*".into()],
+            display_prefix: String::new(),
+        };
+        let p1 = preview_rule_matches(&rule1);
+        assert!(p1.valid);
+        assert_eq!(p1.batch_count, 1);
+        assert_eq!(p1.repo_count, 2);
+
+        let rule2 = AutoMatchRule {
+            id: "r2".into(),
+            name: "IterFirst".into(),
+            template: format!("{}/iter/{{iteration}}/{{repo}}", tmp.display()),
+            enabled: true,
+            exclude_patterns: Vec::new(),
+            display_prefix: "Work ·".into(),
+        };
+        let p2 = preview_rule_matches(&rule2);
+        assert!(p2.valid);
+        assert_eq!(p2.batch_count, 1);
+        assert_eq!(p2.repo_count, 1);
+        assert_eq!(p2.samples[0].1, "Work · sprint-9");
+
+        let rule3 = AutoMatchRule {
+            id: "r3".into(),
+            name: "BranchGrouped".into(),
+            template: format!("{}/ws/*/{{repo}}", tmp.display()),
+            enabled: true,
+            exclude_patterns: Vec::new(),
+            display_prefix: String::new(),
+        };
+        let p3 = preview_rule_matches(&rule3);
+        assert!(p3.valid);
+        assert_eq!(p3.batch_count, 1);
+        assert_eq!(p3.repo_count, 1);
+        assert_eq!(p3.samples[0].1, "feat/oauth");
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

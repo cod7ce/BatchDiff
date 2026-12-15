@@ -104,6 +104,44 @@ fn chinese(english: &str) -> Option<&'static str> {
         // Appearance & Display Mode (MonoTerm terminology)
         "Preferences" => "偏好设置",
         "Appearance" => "外观",
+        "Auto-Match" => "自动匹配",
+        "Auto-Match Rules" => "自动匹配规则",
+        "Define worktree scan structure with path variables" => {
+            "用路径变量定义多仓库 Worktree 扫描结构"
+        }
+        "Configured rules (scanned in order, merging same-named batches)" => {
+            "已配置规则（按顺序扫描并合并同名批次）"
+        }
+        "+ New Rule" => "+ 新增规则",
+        "New Auto-Match Rule" => "新建自动匹配规则",
+        "Edit Rule" => "编辑规则",
+        "Disabled" => "已停用",
+        "T3 Default" => "T3 默认",
+        "Iter First" => "迭代优先",
+        "By Branch" => "按分支聚合",
+        "Insert variable:" => "植入变量：",
+        "Path Variable" => "路径变量",
+        "Mapping & Example" => "语义映射与示例",
+        "Repository name (verified via .git)" => "仓库名称（校验包含 .git）",
+        "Batch grouping key (merged across repos)" => "批次分组键（同名跨仓聚合）",
+        "No {iteration} — auto-grouped by Git branch" => "未指定 {iteration}，自动按当前 Git 分支聚合",
+        "Matches any single directory level" => "通配任意单层目录（忽略名称）",
+        "Rule Name" => "规则名称",
+        "e.g. T3 Worktrees" => "例如：T3 Worktrees",
+        "Display Prefix (optional)" => "显示前缀（可选）",
+        "e.g. Work ·" => "例如：Work ·",
+        "Exclude Patterns (optional, comma-separated)" => "忽略目录或分支（可选，逗号分隔）",
+        "e.g. main, archive, temp*" => "例如：main, archive, temp*",
+        "Reset Default" => "还原默认",
+        "Save & Apply" => "保存并应用",
+        "Delete" => "删除",
+        "Saved auto-match rule" => "已保存并应用自动匹配规则",
+        "Deleted auto-match rule" => "已删除自动匹配规则",
+        "Restored default auto-match rules" => "已还原默认自动匹配规则",
+        "No matching batches found for active auto-match rules." => {
+            "当前启用的自动匹配规则未扫描到批次，可在偏好设置中调整规则。"
+        }
+        "Configure auto-match rules" => "配置自动匹配规则",
         "Updates" => "软件更新",
         "Language" => "语言",
         "Choose interface language." => "选择界面显示语言。",

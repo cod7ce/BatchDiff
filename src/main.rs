@@ -187,9 +187,8 @@ fn run_dump_mode(hint: Option<&str>, paths: &[PathBuf]) {
     {
         batches.push(custom);
     }
-    if let Some(root) = git::discovery::default_worktrees_root() {
-        batches.extend(git::discovery::discover_batches_in_root(&root));
-    }
+    let rules = state::AppStateStore::load().auto_match_rules;
+    batches.extend(git::discovery::discover_batches_from_rules(&rules));
 
     println!("BatchDiff · ONES — Discovered {} batches", batches.len());
     for b in &batches {

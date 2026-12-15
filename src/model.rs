@@ -175,6 +175,38 @@ impl WorktreeRepo {
     }
 }
 
+fn default_rule_enabled() -> bool {
+    true
+}
+
+/// User-configured path-template rule for auto-discovering multi-repo worktree batches.
+/// Supports `{repo}`, `{iteration}`, and `*` single-level wildcards (like HTTP request path variables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoMatchRule {
+    pub id: String,
+    pub name: String,
+    pub template: String,
+    #[serde(default = "default_rule_enabled")]
+    pub enabled: bool,
+    /// Comma-separated ignore patterns matched against repo name, iteration/branch, or wildcard segments.
+    #[serde(default)]
+    pub exclude_patterns: Vec<String>,
+    /// Optional prefix prepended to discovered batch display names.
+    #[serde(default)]
+    pub display_prefix: String,
+}
+
+pub fn default_auto_match_rules() -> Vec<AutoMatchRule> {
+    vec![AutoMatchRule {
+        id: "default-t3".to_string(),
+        name: "T3 Worktrees".to_string(),
+        template: "~/.t3/worktrees/{repo}/{iteration}".to_string(),
+        enabled: true,
+        exclude_patterns: Vec::new(),
+        display_prefix: String::new(),
+    }]
+}
+
 /// Identifies whether a batch came from auto-discovery or a user-defined group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchOrigin {

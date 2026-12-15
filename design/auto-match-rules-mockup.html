@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BatchDiff Auto-Match Rules Settings Mockup</title>
+<style>
+  :root {
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .top-note {
+    font-size: 12px;
+    color: var(--muted-foreground, #8b949e);
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    background: var(--secondary, rgba(128,128,128,0.1));
+  }
+
+  .mode-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground, #8b949e);
+    font-size: 11.5px;
+    font-family: var(--font-sans);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .mode-btn.active {
+    background: var(--card, rgba(255,255,255,0.12));
+    color: var(--foreground, #f0f6fc);
+    font-weight: 500;
+  }
+
+  /* Preferences Modal Frame (matches BatchDiff 680x560 modal aesthetic) */
+  .modal {
+    --bg-sidebar: #0e1116;
+    --bg-main: #12161d;
+    --bg-card: #161b24;
+    --bg-input: #0b0e13;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(56, 189, 248, 0.14);
+    --bd-main: rgba(255, 255, 255, 0.10);
+    --bd-subtle: rgba(255, 255, 255, 0.065);
+    --bd-strong: rgba(255, 255, 255, 0.16);
+    --tx-primary: #eef2f8;
+    --tx-secondary: #b8c2d1;
+    --tx-muted: #7c8799;
+    --tx-dim: #556072;
+    --accent: #38bdf8;
+    --accent-bg: rgba(56, 189, 248, 0.14);
+    --accent-bd: rgba(56, 189, 248, 0.36);
+
+    /* Variable token colors */
+    --var-repo-bg: rgba(56, 189, 248, 0.16);
+    --var-repo-bd: rgba(56, 189, 248, 0.38);
+    --var-repo-fg: #38bdf8;
+    --var-iter-bg: rgba(45, 212, 191, 0.16);
+    --var-iter-bd: rgba(45, 212, 191, 0.38);
+    --var-iter-fg: #2dd4bf;
+    --var-wild-bg: rgba(251, 191, 36, 0.15);
+    --var-wild-bd: rgba(251, 191, 36, 0.36);
+    --var-wild-fg: #fbbf24;
+    --var-branch-bg: rgba(192, 132, 252, 0.15);
+    --var-branch-bd: rgba(192, 132, 252, 0.36);
+    --var-branch-fg: #c084fc;
+    --ok-fg: #34d399;
+    --ok-bg: rgba(52, 211, 153, 0.12);
+    --ok-bd: rgba(52, 211, 153, 0.30);
+    --warn-fg: #fbbf24;
+    --warn-bg: rgba(251, 191, 36, 0.12);
+    --warn-bd: rgba(251, 191, 36, 0.30);
+
+    display: flex;
+    width: 100%;
+    border-radius: var(--radius);
+    border: 1px solid var(--bd-strong);
+    background: var(--bg-main);
+    color: var(--tx-primary);
+    overflow: hidden;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.34);
+  }
+
+  .wrap.light .modal {
+    --bg-sidebar: #f2f4f8;
+    --bg-main: #ffffff;
+    --bg-card: #f8fafc;
+    --bg-input: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.05);
+    --bg-active: rgba(2, 132, 199, 0.11);
+    --bd-main: rgba(15, 23, 42, 0.11);
+    --bd-subtle: rgba(15, 23, 42, 0.07);
+    --bd-strong: rgba(15, 23, 42, 0.16);
+    --tx-primary: #0f172a;
+    --tx-secondary: #334155;
+    --tx-muted: #64748b;
+    --tx-dim: #94a3b8;
+    --accent: #0284c7;
+    --accent-bg: rgba(2, 132, 199, 0.10);
+    --accent-bd: rgba(2, 132, 199, 0.32);
+    --var-repo-bg: rgba(2, 132, 199, 0.11);
+    --var-repo-bd: rgba(2, 132, 199, 0.32);
+    --var-repo-fg: #0284c7;
+    --var-iter-bg: rgba(13, 148, 136, 0.11);
+    --var-iter-bd: rgba(13, 148, 136, 0.32);
+    --var-iter-fg: #0d9488;
+    --var-wild-bg: rgba(217, 119, 6, 0.11);
+    --var-wild-bd: rgba(217, 119, 6, 0.32);
+    --var-wild-fg: #b45309;
+    --var-branch-bg: rgba(124, 58, 237, 0.10);
+    --var-branch-bd: rgba(124, 58, 237, 0.30);
+    --var-branch-fg: #7c3aed;
+    --ok-fg: #059669;
+    --ok-bg: rgba(5, 150, 105, 0.10);
+    --ok-bd: rgba(5, 150, 105, 0.28);
+    --warn-fg: #b45309;
+    --warn-bg: rgba(217, 119, 6, 0.10);
+    --warn-bd: rgba(217, 119, 6, 0.28);
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.10);
+  }
+
+  /* Left Preferences Nav */
+  .nav {
+    width: 146px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--bd-main);
+    padding: 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  @media (max-width: 600px) {
+    .modal { flex-direction: column; }
+    .nav {
+      width: 100%;
+      border-right: 0;
+      border-bottom: 1px solid var(--bd-main);
+      flex-direction: row;
+      align-items: center;
+      padding: 10px 12px;
+    }
+    .nav-title { display: none; }
+  }
+
+  .nav-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--tx-primary);
+    padding: 2px 8px 10px;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--tx-muted);
+    cursor: pointer;
+    border: 1px solid transparent;
+  }
+
+  .nav-item:hover {
+    background: var(--bg-hover);
+    color: var(--tx-secondary);
+  }
+
+  .nav-item.active {
+    background: var(--bg-active);
+    border-color: var(--accent-bd);
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* Main Panel */
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .main-header {
+    height: 42px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--bd-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .main-header-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--tx-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .main-header-sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--tx-muted);
+  }
+
+  .close-x {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--tx-muted);
+    font-size: 14px;
+  }
+
+  .body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+
+  .sec-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--tx-secondary);
+  }
+
+  .btn-primary-sm {
+    border: 1px solid var(--accent-bd);
+    background: var(--accent-bg);
+    color: var(--accent);
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 500;
+    font-family: var(--font-sans);
+    cursor: pointer;
+  }
+
+  .btn-primary-sm:hover { filter: brightness(1.1); }
+
+  /* Rule List */
+  .rule-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .rule-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--bg-card);
+    border: 1px solid var(--bd-main);
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+
+  .rule-card:hover {
+    border-color: var(--bd-strong);
+  }
+
+  .rule-card.editing {
+    border-color: var(--accent-bd);
+    background: var(--bg-active);
+  }
+
+  .rule-card.disabled {
+    opacity: 0.55;
+  }
+
+  /* Toggle switch */
+  .toggle {
+    width: 28px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--bd-strong);
+    position: relative;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .toggle.on {
+    background: var(--accent);
+  }
+
+  .toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: #fff;
+    transition: transform 0.15s;
+  }
+
+  .toggle.on::after {
+    transform: translateX(12px);
+  }
+
+  .rule-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .rule-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rule-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--tx-primary);
+  }
+
+  .rule-tag {
+    font-size: 9.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-hover);
+    color: var(--tx-muted);
+    border: 1px solid var(--bd-subtle);
+  }
+
+  .rule-tpl {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--tx-secondary);
+  }
+
+  .tok-lit { color: var(--tx-secondary); }
+  .tok-sep { color: var(--tx-dim); padding: 0 1px; }
+
+  .tok-var {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .tok-var.repo { background: var(--var-repo-bg); border: 1px solid var(--var-repo-bd); color: var(--var-repo-fg); }
+  .tok-var.iter { background: var(--var-iter-bg); border: 1px solid var(--var-iter-bd); color: var(--var-iter-fg); }
+  .tok-var.wild { background: var(--var-wild-bg); border: 1px solid var(--var-wild-bd); color: var(--var-wild-fg); }
+  .tok-var.branch { background: var(--var-branch-bg); border: 1px solid var(--var-branch-bd); color: var(--var-branch-fg); }
+
+  .rule-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .hit-pill {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--ok-bg);
+    border: 1px solid var(--ok-bd);
+    color: var(--ok-fg);
+    white-space: nowrap;
+  }
+
+  .hit-pill.muted {
+    background: var(--bg-hover);
+    border-color: var(--bd-subtle);
+    color: var(--tx-dim);
+  }
+
+  /* Request-style Rule Editor Box */
+  .editor-box {
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--bg-card);
+    border: 1px solid var(--bd-main);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .editor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .editor-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--tx-primary);
+  }
+
+  .presets {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .preset-btn {
+    border: 1px solid var(--bd-main);
+    background: var(--bg-input);
+    color: var(--tx-muted);
+    font-size: 10px;
+    font-family: var(--font-sans);
+    padding: 2px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .preset-btn:hover {
+    color: var(--tx-primary);
+    border-color: var(--bd-strong);
+  }
+
+  /* Request URL-bar style input */
+  .url-bar {
+    display: flex;
+    align-items: stretch;
+    border-radius: 7px;
+    background: var(--bg-input);
+    border: 1px solid var(--accent-bd);
+    overflow: hidden;
+  }
+
+  .url-prefix {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 9px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-bg);
+    border-right: 1px solid var(--bd-subtle);
+    flex-shrink: 0;
+  }
+
+  .url-input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--tx-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 7px 10px;
+  }
+
+  .url-browse {
+    border: 0;
+    border-left: 1px solid var(--bd-subtle);
+    background: var(--bg-hover);
+    color: var(--tx-secondary);
+    font-size: 11px;
+    font-family: var(--font-sans);
+    padding: 0 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .url-browse:hover { color: var(--tx-primary); }
+
+  /* Tokenized highlight preview + insert variable chips */
+  .var-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .var-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .var-chips-label {
+    font-size: 10.5px;
+    color: var(--tx-muted);
+    margin-right: 2px;
+  }
+
+  .chip-insert {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: filter 0.12s;
+  }
+
+  .chip-insert:hover { filter: brightness(1.15); }
+  .chip-insert.repo { background: var(--var-repo-bg); border-color: var(--var-repo-bd); color: var(--var-repo-fg); }
+  .chip-insert.iter { background: var(--var-iter-bg); border-color: var(--var-iter-bd); color: var(--var-iter-fg); }
+  .chip-insert.wild { background: var(--var-wild-bg); border-color: var(--var-wild-bd); color: var(--var-wild-fg); }
+
+  /* Parsed Params Table (like Request Path Variables) */
+  .params-table {
+    border: 1px solid var(--bd-subtle);
+    border-radius: 7px;
+    background: var(--bg-input);
+    overflow: hidden;
+  }
+
+  .params-row {
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    align-items: center;
+    padding: 6px 10px;
+    border-top: 1px solid var(--bd-subtle);
+    font-size: 11px;
+    gap: 8px;
+  }
+
+  .params-row:first-child {
+    border-top: 0;
+  }
+
+  .params-row.head {
+    background: var(--bg-hover);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--tx-muted);
+    padding: 5px 10px;
+  }
+
+  .param-desc {
+    color: var(--tx-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .param-ex {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--tx-muted);
+  }
+
+  /* Live Preview Result */
+  .preview-box {
+    border-radius: 7px;
+    padding: 8px 10px;
+    background: var(--ok-bg);
+    border: 1px solid var(--ok-bd);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .preview-box.warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-bd);
+  }
+
+  .preview-status {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ok-fg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .preview-box.warn .preview-status {
+    color: var(--warn-fg);
+  }
+
+  .preview-samples {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--tx-secondary);
+  }
+
+  .sample-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sample-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sample-batch {
+    color: var(--var-iter-fg);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .editor-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 2px;
+  }
+
+  .footer-hint {
+    font-size: 10.5px;
+    color: var(--tx-muted);
+  }
+
+  .footer-btns {
+    display: flex;
+    gap: 6px;
+  }
+
+  .btn-ghost {
+    border: 1px solid var(--bd-main);
+    background: transparent;
+    color: var(--tx-muted);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .btn-save {
+    border: 1px solid var(--accent-bd);
+    background: var(--accent);
+    color: #082f49;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div class="wrap" id="rootWrap">
+  <div class="top-bar">
+    <div class="top-note">支持点击下方变量标签植入模板、切换预设模板、实时查看变量提取与命中预览</div>
+    <div class="mode-switch">
+      <button class="mode-btn active" id="btnDark" type="button">深色预览</button>
+      <button class="mode-btn" id="btnLight" type="button">浅色预览</button>
+    </div>
+  </div>
+
+  <div class="modal">
+    <!-- Preferences Left Sidebar -->
+    <div class="nav">
+      <div class="nav-title">偏好设置</div>
+      <div class="nav-item">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/></svg>
+        外观
+      </div>
+      <div class="nav-item active">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h9"/><circle cx="12.2" cy="8" r="1.6"/></svg>
+        自动匹配
+      </div>
+      <div class="nav-item">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2.8v2.6h-2.6"/></svg>
+        更新
+      </div>
+    </div>
+
+    <!-- Preferences Right Content -->
+    <div class="main">
+      <div class="main-header">
+        <div class="main-header-title">
+          自动匹配规则
+          <span class="main-header-sub">用路径变量定义多仓库 Worktree 扫描结构</span>
+        </div>
+        <div class="close-x">×</div>
+      </div>
+
+      <div class="body">
+        <!-- 1. Existing Rules -->
+        <div>
+          <div class="sec-head">
+            <div class="sec-title">已启用规则（按顺序扫描并合并同名批次）</div>
+            <button class="btn-primary-sm" id="btnNewRule" type="button">+ 新增规则</button>
+          </div>
+          <div class="rule-list" id="ruleList"></div>
+        </div>
+
+        <!-- 2. Request-style Variable Rule Editor -->
+        <div class="editor-box">
+          <div class="editor-head">
+            <div class="editor-title" id="editorTitle">编辑规则 · T3 Worktrees</div>
+            <div class="presets">
+              <button class="preset-btn" data-preset="~/.t3/worktrees/{repo}/{iteration}" type="button">T3 默认</button>
+              <button class="preset-btn" data-preset="~/worktrees/{iteration}/{repo}" type="button">迭代优先</button>
+              <button class="preset-btn" data-preset="~/Workspace/*/{repo}" type="button">按分支聚合</button>
+            </div>
+          </div>
+
+          <!-- Path template bar (like HTTP Request URL input) -->
+          <div class="url-bar">
+            <span class="url-prefix">PATH</span>
+            <input class="url-input" id="tplInput" type="text" value="~/.t3/worktrees/{repo}/{iteration}" spellcheck="false" />
+            <button class="url-browse" type="button" title="选择本地基准目录">浏览…</button>
+          </div>
+
+          <!-- Insert Variable Chips -->
+          <div class="var-row">
+            <div class="var-chips">
+              <span class="var-chips-label">植入变量:</span>
+              <button class="chip-insert repo" data-insert="{repo}" type="button">+ {repo}</button>
+              <button class="chip-insert iter" data-insert="{iteration}" type="button">+ {iteration}</button>
+              <button class="chip-insert wild" data-insert="*" type="button">+ *</button>
+            </div>
+            <div class="rule-tpl" id="tokenPreview"></div>
+          </div>
+
+          <!-- Extracted Variables Table (like Request Path Params) -->
+          <div class="params-table" id="paramsTable"></div>
+
+          <!-- Live Match Preview -->
+          <div class="preview-box" id="previewBox"></div>
+
+          <div class="editor-footer">
+            <span class="footer-hint">启动器「自动匹配迭代」将按以上启用规则实时扫描</span>
+            <div class="footer-btns">
+              <button class="btn-ghost" type="button">还原默认</button>
+              <button class="btn-save" id="btnSaveRule" type="button">保存并应用</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const rules = [
+    { id: 't3', name: 'T3 Worktrees', tag: '默认', template: '~/.t3/worktrees/{repo}/{iteration}', enabled: true, hits: '4 批次 · 18 仓库' },
+    { id: 'iter', name: '个人 Worktree 目录', tag: '自定义', template: '~/worktrees/{iteration}/{repo}', enabled: true, hits: '2 批次 · 5 仓库' },
+    { id: 'ws', name: '常规工作区', tag: '按分支', template: '~/Workspace/*/{repo}', enabled: false, hits: '已停用' },
+  ];
+  let activeRuleId = 't3';
+
+  function renderTokensHtml(tpl) {
+    const parts = tpl.split('/').filter((s, idx) => idx === 0 || s.length > 0);
+    return parts.map((seg, i) => {
+      const sep = i > 0 ? '<span class="tok-sep">/</span>' : '';
+      if (seg === '{repo}') return sep + '<span class="tok-var repo">{repo}</span>';
+      if (seg === '{iteration}') return sep + '<span class="tok-var iter">{iteration}</span>';
+      if (seg === '*') return sep + '<span class="tok-var wild">*</span>';
+      if (seg === '{branch}') return sep + '<span class="tok-var branch">{branch}</span>';
+      return sep + `<span class="tok-lit">${seg}</span>`;
+    }).join('');
+  }
+
+  function renderRuleList() {
+    const list = document.getElementById('ruleList');
+    list.innerHTML = rules.map(r => `
+      <div class="rule-card${r.id === activeRuleId ? ' editing' : ''}${r.enabled ? '' : ' disabled'}" data-rule="${r.id}">
+        <div class="toggle${r.enabled ? ' on' : ''}" data-toggle="${r.id}" title="启用/停用此规则"></div>
+        <div class="rule-info">
+          <div class="rule-top">
+            <span class="rule-name">${r.name}</span>
+            <span class="rule-tag">${r.tag}</span>
+          </div>
+          <div class="rule-tpl">${renderTokensHtml(r.template)}</div>
+        </div>
+        <div class="rule-meta">
+          <span class="hit-pill${r.enabled ? '' : ' muted'}">${r.enabled ? r.hits : '已停用'}</span>
+        </div>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('[data-toggle]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const r = rules.find(x => x.id === el.getAttribute('data-toggle'));
+        if (r) { r.enabled = !r.enabled; renderRuleList(); }
+      });
+    });
+
+    list.querySelectorAll('[data-rule]').forEach(el => {
+      el.addEventListener('click', () => {
+        activeRuleId = el.getAttribute('data-rule');
+        const r = rules.find(x => x.id === activeRuleId);
+        if (r) {
+          document.getElementById('editorTitle').textContent = `编辑规则 · ${r.name}`;
+          document.getElementById('tplInput').value = r.template;
+          updateEditor();
+          renderRuleList();
+        }
+      });
+    });
+  }
+
+  function updateEditor() {
+    const tpl = document.getElementById('tplInput').value.trim();
+    document.getElementById('tokenPreview').innerHTML = renderTokensHtml(tpl);
+
+    const hasRepo = tpl.includes('{repo}');
+    const hasIter = tpl.includes('{iteration}');
+    const hasWild = tpl.split('/').includes('*');
+
+    const rows = [
+      `<div class="params-row head"><div>路径变量</div><div>语义映射与示例</div></div>`
+    ];
+    if (hasRepo) {
+      rows.push(`<div class="params-row"><div><span class="tok-var repo">{repo}</span></div><div class="param-desc"><span>仓库名称（校验包含 .git）</span><span class="param-ex">ones-project-api</span></div></div>`);
+    }
+    if (hasIter) {
+      rows.push(`<div class="params-row"><div><span class="tok-var iter">{iteration}</span></div><div class="param-desc"><span>批次分组键（同名跨仓聚合）</span><span class="param-ex">p5056 → P5056</span></div></div>`);
+    } else {
+      rows.push(`<div class="params-row"><div><span class="tok-var branch">{branch}</span></div><div class="param-desc"><span>未指定 {iteration}，自动按当前 Git 分支聚合</span><span class="param-ex">feat/p5056</span></div></div>`);
+    }
+    if (hasWild) {
+      rows.push(`<div class="params-row"><div><span class="tok-var wild">*</span></div><div class="param-desc"><span>通配任意单层目录（忽略名称）</span><span class="param-ex">Personal / Work</span></div></div>`);
+    }
+    document.getElementById('paramsTable').innerHTML = rows.join('');
+
+    const box = document.getElementById('previewBox');
+    if (!tpl || (!hasRepo && !hasIter)) {
+      box.className = 'preview-box warn';
+      box.innerHTML = `
+        <div class="preview-status"><span>⚠ 建议至少包含 {repo} 或 {iteration} 变量</span></div>
+        <div class="preview-samples"><div class="sample-line"><span class="sample-path">例如：~/.t3/worktrees/{repo}/{iteration}</span></div></div>
+      `;
+      return;
+    }
+
+    box.className = 'preview-box';
+    const ex1 = tpl.replace('{repo}', 'ones-project-api').replace('{iteration}', 'p5056').replace('*', 'Work');
+    const ex2 = tpl.replace('{repo}', 'bang-api').replace('{iteration}', 'p5056').replace('*', 'Work');
+    const groupLabel = hasIter ? '→ 批次 P5056' : '→ 按 Git 分支分组';
+    box.innerHTML = `
+      <div class="preview-status">
+        <span>✓ 规则有效 · 实时命中 4 个批次 / 18 个仓库</span>
+        <span style="font-family:var(--font-mono);font-size:10px;opacity:0.85">${hasIter ? '分组键: {iteration}' : '分组键: {branch}'}</span>
+      </div>
+      <div class="preview-samples">
+        <div class="sample-line"><span class="sample-path">${ex1}</span><span class="sample-batch">${groupLabel}</span></div>
+        <div class="sample-line"><span class="sample-path">${ex2}</span><span class="sample-batch">${groupLabel}</span></div>
+      </div>
+    `;
+  }
+
+  document.getElementById('tplInput').addEventListener('input', updateEditor);
+
+  document.querySelectorAll('[data-insert]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById('tplInput');
+      const token = btn.getAttribute('data-insert');
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const before = input.value.slice(0, start);
+      const after = input.value.slice(end);
+      const prefix = before.length > 0 && !before.endsWith('/') ? '/' : '';
+      const inserted = prefix + token;
+      input.value = before + inserted + after;
+      input.focus();
+      input.setSelectionRange(start + inserted.length, start + inserted.length);
+      updateEditor();
+    });
+  });
+
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.getElementById('tplInput').value = btn.getAttribute('data-preset');
+      updateEditor();
+    });
+  });
+
+  document.getElementById('btnSaveRule').addEventListener('click', () => {
+    const r = rules.find(x => x.id === activeRuleId);
+    if (r) {
+      r.template = document.getElementById('tplInput').value.trim();
+      renderRuleList();
+    }
+  });
+
+  document.getElementById('btnDark').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.remove('light');
+    document.getElementById('btnDark').classList.add('active');
+    document.getElementById('btnLight').classList.remove('active');
+  });
+  document.getElementById('btnLight').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.add('light');
+    document.getElementById('btnLight').classList.add('active');
+    document.getElementById('btnDark').classList.remove('active');
+  });
+
+  renderRuleList();
+  updateEditor();
+</script>
+</body>
+</html>

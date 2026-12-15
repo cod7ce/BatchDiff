@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::locale::Language;
-use crate::model::{CustomGroup, DiffMode, DiffScope, FileKey, ReviewComment, TabSpec};
+use crate::model::{
+    AutoMatchRule, CustomGroup, DiffMode, DiffScope, FileKey, ReviewComment, TabSpec,
+    default_auto_match_rules,
+};
 use crate::workspace_theme::{ThemeMode, WorkspaceTheme};
 
 fn default_glass() -> bool {
@@ -24,6 +27,8 @@ pub struct AppStateStore {
     pub comments: Vec<ReviewComment>,
     #[serde(default)]
     pub custom_groups: Vec<CustomGroup>,
+    #[serde(default = "default_auto_match_rules")]
+    pub auto_match_rules: Vec<AutoMatchRule>,
     #[serde(default)]
     pub open_tabs: Vec<TabSpec>,
     #[serde(default)]
@@ -49,6 +54,7 @@ impl Default for AppStateStore {
             reviewed_files: HashSet::new(),
             comments: Vec::new(),
             custom_groups: Vec::new(),
+            auto_match_rules: default_auto_match_rules(),
             open_tabs: Vec::new(),
             active_tab_idx: 0,
             theme_mode: ThemeMode::Dark,
@@ -130,6 +136,32 @@ impl AppStateStore {
         if self.active_tab_idx >= self.open_tabs.len() && !self.open_tabs.is_empty() {
             self.active_tab_idx = self.open_tabs.len() - 1;
         }
+        self.save();
+    }
+
+    pub fn upsert_auto_match_rule(&mut self, rule: AutoMatchRule) {
+        if let Some(existing) = self.auto_match_rules.iter_mut().find(|r| r.id == rule.id) {
+            *existing = rule;
+        } else {
+            self.auto_match_rules.push(rule);
+        }
+        self.save();
+    }
+
+    pub fn toggle_auto_match_rule(&mut self, rule_id: &str) {
+        if let Some(existing) = self.auto_match_rules.iter_mut().find(|r| r.id == rule_id) {
+            existing.enabled = !existing.enabled;
+            self.save();
+        }
+    }
+
+    pub fn delete_auto_match_rule(&mut self, rule_id: &str) {
+        self.auto_match_rules.retain(|r| r.id != rule_id);
+        self.save();
+    }
+
+    pub fn reset_auto_match_rules(&mut self) {
+        self.auto_match_rules = default_auto_match_rules();
         self.save();
     }
 

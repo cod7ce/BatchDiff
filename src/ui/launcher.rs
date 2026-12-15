@@ -7,12 +7,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use gpui_component::input::Input;
+use gpui_component::tooltip::Tooltip;
 
 use crate::git::discovery::{scan_git_repos_in_dir, shorten_home};
 use crate::locale::{is_zh, t};
 use crate::model::{BatchOrigin, CustomGroup, TabSpec};
 use crate::theme::Palette;
-use crate::ui::app_view::{BatchDiffWorkspace, LauncherTab};
+use crate::ui::app_view::{BatchDiffWorkspace, LauncherTab, PreferencesTab};
 
 impl BatchDiffWorkspace {
     pub fn open_launcher(&mut self, tab: LauncherTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,6 +241,7 @@ impl BatchDiffWorkspace {
 
         div()
             .id("launcher-backdrop")
+            .occlude()
             .absolute()
             .top(px(38.0))
             .left(px(0.0))
@@ -482,13 +484,52 @@ impl BatchDiffWorkspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.launcher_search_input).appearance(false)),
+                            .child(
+                                Input::new(&self.launcher_search_input)
+                                    .appearance(false)
+                                    .px_0()
+                                    .py_0()
+                                    .h_full()
+                                    .text_size(px(12.0)),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
-                            .text_color(Palette::text_dim())
-                            .child("~/.t3/worktrees/*/<iteration>"),
+                            .id("btn-launcher-rules")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.5))
+                            .bg(Palette::control_bg())
+                            .border_1()
+                            .border_color(Palette::border_subtle())
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(Palette::control_hover())
+                                    .border_color(Palette::border_strong())
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_shrink_0()
+                            .tooltip(|window, cx| {
+                                Tooltip::new(t("Configure auto-match rules")).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_preferences_tab(PreferencesTab::AutoMatch, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .font_family("Menlo")
+                                    .text_size(px(9.5))
+                                    .text_color(Palette::text_muted())
+                                    .child(self.active_rules_summary()),
+                            )
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .size(px(10.5))
+                                    .text_color(Palette::text_dim()),
+                            ),
                     ),
             )
             // Iteration list
@@ -507,7 +548,7 @@ impl BatchDiffWorkspace {
                                 .p(px(20.0))
                                 .text_size(px(12.0))
                                 .text_color(Palette::text_dim())
-                                .child(t("No matching worktree iterations found in ~/.t3/worktrees.")),
+                                .child(t("No matching batches found for active auto-match rules.")),
                         )
                     })
                     .children(auto_batches.into_iter().map(|(_, b)| {
@@ -896,7 +937,14 @@ impl BatchDiffWorkspace {
                                     .border_color(Palette::border_strong())
                                     .flex()
                                     .items_center()
-                                    .child(Input::new(&self.group_name_input).appearance(false)),
+                                    .child(
+                                        Input::new(&self.group_name_input)
+                                            .appearance(false)
+                                            .px_0()
+                                            .py_0()
+                                            .h_full()
+                                            .text_size(px(12.0)),
+                                    ),
                             ),
                     )
                     // Step 2: Directory Picker + Quick Presets
@@ -930,7 +978,12 @@ impl BatchDiffWorkspace {
                                             .flex()
                                             .items_center()
                                             .child(
-                                                Input::new(&self.group_dir_input).appearance(false),
+                                                Input::new(&self.group_dir_input)
+                                                    .appearance(false)
+                                                    .px_0()
+                                                    .py_0()
+                                                    .h_full()
+                                                    .text_size(px(12.0)),
                                             ),
                                     )
                                     .child(

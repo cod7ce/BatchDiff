@@ -20,8 +20,8 @@ use rayon::prelude::*;
 
 use crate::git::diff::load_file_diff;
 use crate::git::discovery::{
-    build_custom_batch, build_group_batch, default_worktrees_root, discover_batches_in_root,
-    refresh_batch,
+    RulePreviewResult, build_custom_batch, build_group_batch, discover_batches_from_rules,
+    parse_exclude_list, preview_rule_matches, refresh_batch, shorten_home,
 };
 use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
 use crate::git::status::fetch_repo;
@@ -52,6 +52,7 @@ pub enum LauncherTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesTab {
     Appearance,
+    AutoMatch,
     Updates,
 }
 
@@ -161,6 +162,13 @@ pub struct BatchDiffWorkspace {
     pub launcher_search_input: Entity<InputState>,
     pub group_name_input: Entity<InputState>,
     pub group_dir_input: Entity<InputState>,
+    pub rule_name_input: Entity<InputState>,
+    pub rule_template_input: Entity<InputState>,
+    pub rule_exclude_input: Entity<InputState>,
+    pub rule_prefix_input: Entity<InputState>,
+    pub editing_rule_id: Option<String>,
+    pub rule_preview: RulePreviewResult,
+    pub rule_hit_counts: HashMap<String, (usize, usize)>,
     pub _subscriptions: Vec<Subscription>,
 
     // Persistence, watcher, toast & async tasks
@@ -214,6 +222,15 @@ impl BatchDiffWorkspace {
         let group_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t("~/Workspace or any folder path…"))
         });
+        let rule_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. T3 Worktrees")));
+        let rule_template_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("~/.t3/worktrees/{repo}/{iteration}")
+        });
+        let rule_exclude_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. main, archive, temp*")));
+        let rule_prefix_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. Work ·")));
 
         let sub_filter = cx.subscribe_in(
             &filter_input,
@@ -259,6 +276,34 @@ impl BatchDiffWorkspace {
             |this, _state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.scan_group_dir_input(cx);
+                }
+            },
+        );
+
+        let sub_rule_tpl = cx.subscribe_in(
+            &rule_template_input,
+            window,
+            |this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_rule_editor_preview(cx);
+                }
+            },
+        );
+        let sub_rule_excl = cx.subscribe_in(
+            &rule_exclude_input,
+            window,
+            |this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_rule_editor_preview(cx);
+                }
+            },
+        );
+        let sub_rule_prefix = cx.subscribe_in(
+            &rule_prefix_input,
+            window,
+            |this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_rule_editor_preview(cx);
                 }
             },
         );
@@ -361,11 +406,21 @@ impl BatchDiffWorkspace {
             launcher_search_input,
             group_name_input,
             group_dir_input,
+            rule_name_input,
+            rule_template_input,
+            rule_exclude_input,
+            rule_prefix_input,
+            editing_rule_id: None,
+            rule_preview: RulePreviewResult::default(),
+            rule_hit_counts: HashMap::new(),
             _subscriptions: vec![
                 sub_filter,
                 sub_note,
                 sub_launcher_search,
                 sub_group_dir,
+                sub_rule_tpl,
+                sub_rule_excl,
+                sub_rule_prefix,
                 sub_updater,
                 sub_activation,
             ],
@@ -468,6 +523,15 @@ impl BatchDiffWorkspace {
         self.group_dir_input.update(cx, |state, cx| {
             state.set_placeholder(t("~/Workspace or any folder path…"), window, cx);
         });
+        self.rule_name_input.update(cx, |state, cx| {
+            state.set_placeholder(t("e.g. T3 Worktrees"), window, cx);
+        });
+        self.rule_exclude_input.update(cx, |state, cx| {
+            state.set_placeholder(t("e.g. main, archive, temp*"), window, cx);
+        });
+        self.rule_prefix_input.update(cx, |state, cx| {
+            state.set_placeholder(t("e.g. Work ·"), window, cx);
+        });
         cx.notify();
     }
 
@@ -567,6 +631,7 @@ impl BatchDiffWorkspace {
         let cli_paths = self.cli_paths.clone();
         let cli_hint = self.cli_batch_hint.clone();
         let saved_groups = self.store.custom_groups.clone();
+        let saved_rules = self.store.auto_match_rules.clone();
 
         let task = cx.spawn(async move |this, cx| {
             let discovered = cx
@@ -578,9 +643,7 @@ impl BatchDiffWorkspace {
                     {
                         batches.push(custom);
                     }
-                    if let Some(root) = default_worktrees_root() {
-                        batches.extend(discover_batches_in_root(&root));
-                    }
+                    batches.extend(discover_batches_from_rules(&saved_rules));
                     for group in &saved_groups {
                         batches.push(build_group_batch(group));
                     }
@@ -1645,14 +1708,266 @@ impl BatchDiffWorkspace {
         }
     }
 
+    pub fn open_preferences_tab(
+        &mut self,
+        tab: PreferencesTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_launcher = false;
+        self.preferences_tab = tab;
+        self.show_preferences = true;
+        if tab == PreferencesTab::AutoMatch {
+            self.prepare_auto_match_prefs(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn prepare_auto_match_prefs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recompute_rule_hit_counts();
+        if self.editing_rule_id.is_none()
+            && let Some(first) = self.store.auto_match_rules.first().cloned()
+        {
+            self.load_rule_into_editor(&first, window, cx);
+        } else {
+            self.refresh_rule_editor_preview(cx);
+        }
+    }
+
+    pub fn recompute_rule_hit_counts(&mut self) {
+        self.rule_hit_counts.clear();
+        for rule in &self.store.auto_match_rules {
+            let res = preview_rule_matches(rule);
+            self.rule_hit_counts
+                .insert(rule.id.clone(), (res.batch_count, res.repo_count));
+        }
+    }
+
+    pub fn load_rule_into_editor(
+        &mut self,
+        rule: &crate::model::AutoMatchRule,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_rule_id = Some(rule.id.clone());
+        self.rule_name_input
+            .update(cx, |s, cx| s.set_value(rule.name.clone(), window, cx));
+        self.rule_template_input
+            .update(cx, |s, cx| s.set_value(rule.template.clone(), window, cx));
+        let excl = rule.exclude_patterns.join(", ");
+        self.rule_exclude_input
+            .update(cx, |s, cx| s.set_value(excl, window, cx));
+        self.rule_prefix_input
+            .update(cx, |s, cx| s.set_value(rule.display_prefix.clone(), window, cx));
+        self.refresh_rule_editor_preview(cx);
+        cx.notify();
+    }
+
+    pub fn start_new_rule_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_rule_id = None;
+        self.rule_name_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.rule_template_input.update(cx, |s, cx| {
+            s.set_value("~/Workspace/{repo}/{iteration}", window, cx);
+        });
+        self.rule_exclude_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.rule_prefix_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.refresh_rule_editor_preview(cx);
+        self.rule_template_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window);
+        cx.notify();
+    }
+
+    pub fn insert_rule_variable(
+        &mut self,
+        token: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self.rule_template_input.read(cx).value().to_string();
+        let trimmed = cur.trim_end();
+        let next = if trimmed.is_empty() {
+            format!("~/{token}")
+        } else if trimmed.ends_with('/') {
+            format!("{trimmed}{token}")
+        } else {
+            format!("{trimmed}/{token}")
+        };
+        self.rule_template_input
+            .update(cx, |s, cx| s.set_value(next, window, cx));
+        self.refresh_rule_editor_preview(cx);
+        self.rule_template_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window);
+        cx.notify();
+    }
+
+    pub fn apply_rule_preset(
+        &mut self,
+        template: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rule_template_input
+            .update(cx, |s, cx| s.set_value(template.to_string(), window, cx));
+        self.refresh_rule_editor_preview(cx);
+        cx.notify();
+    }
+
+    pub fn browse_folder_for_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_tpl = self.rule_template_input.read(cx).value().to_string();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("Select base directory for auto-match rule").into()),
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let base = shorten_home(&dir);
+                let suffix = if let Some(idx) = current_tpl.find("/{") {
+                    current_tpl[idx..].to_string()
+                } else if let Some(idx) = current_tpl.find("/*") {
+                    current_tpl[idx..].to_string()
+                } else {
+                    "/{repo}/{iteration}".to_string()
+                };
+                let new_tpl = format!("{}{}", base.trim_end_matches('/'), suffix);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.rule_template_input
+                        .update(cx, |s, cx| s.set_value(new_tpl, window, cx));
+                    this.refresh_rule_editor_preview(cx);
+                    cx.notify();
+                });
+            }
+        });
+        self._dir_scan_task = Some(task);
+    }
+
+    pub fn build_draft_rule(&self, cx: &App) -> crate::model::AutoMatchRule {
+        let template = self.rule_template_input.read(cx).value().trim().to_string();
+        let raw_name = self.rule_name_input.read(cx).value().trim().to_string();
+        let name = if raw_name.is_empty() {
+            template
+                .split('/')
+                .find(|s| !s.is_empty() && *s != "~" && !s.starts_with('{') && *s != "*")
+                .unwrap_or("Custom Rule")
+                .to_string()
+        } else {
+            raw_name
+        };
+        let exclude_patterns = parse_exclude_list(&self.rule_exclude_input.read(cx).value());
+        let display_prefix = self.rule_prefix_input.read(cx).value().trim().to_string();
+        let id = self.editing_rule_id.clone().unwrap_or_else(|| {
+            format!(
+                "rule-{}",
+                chrono::Utc::now().timestamp_millis()
+            )
+        });
+        let enabled = self
+            .editing_rule_id
+            .as_ref()
+            .and_then(|eid| self.store.auto_match_rules.iter().find(|r| &r.id == eid))
+            .map(|r| r.enabled)
+            .unwrap_or(true);
+        crate::model::AutoMatchRule {
+            id,
+            name,
+            template,
+            enabled,
+            exclude_patterns,
+            display_prefix,
+        }
+    }
+
+    pub fn refresh_rule_editor_preview(&mut self, cx: &mut Context<Self>) {
+        let draft = self.build_draft_rule(cx);
+        self.rule_preview = preview_rule_matches(&draft);
+        cx.notify();
+    }
+
+    pub fn save_editing_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.build_draft_rule(cx);
+        let preview = preview_rule_matches(&draft);
+        if !preview.valid {
+            self.rule_preview = preview;
+            if let Some(err) = &self.rule_preview.error {
+                self.set_toast(err.clone(), cx);
+            }
+            cx.notify();
+            return;
+        }
+        let saved_id = draft.id.clone();
+        self.store.upsert_auto_match_rule(draft.clone());
+        self.editing_rule_id = Some(saved_id);
+        self.recompute_rule_hit_counts();
+        self.load_rule_into_editor(&draft, window, cx);
+        self.start_initial_scan(cx);
+        self.set_toast(t("Saved auto-match rule"), cx);
+    }
+
+    pub fn toggle_rule_enabled(&mut self, rule_id: &str, cx: &mut Context<Self>) {
+        self.store.toggle_auto_match_rule(rule_id);
+        self.recompute_rule_hit_counts();
+        self.start_initial_scan(cx);
+        cx.notify();
+    }
+
+    pub fn delete_rule_by_id(
+        &mut self,
+        rule_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.delete_auto_match_rule(rule_id);
+        if self.editing_rule_id.as_deref() == Some(rule_id) {
+            self.editing_rule_id = None;
+        }
+        self.prepare_auto_match_prefs(window, cx);
+        self.start_initial_scan(cx);
+        self.set_toast(t("Deleted auto-match rule"), cx);
+    }
+
+    pub fn reset_rules_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.reset_auto_match_rules();
+        self.editing_rule_id = None;
+        self.prepare_auto_match_prefs(window, cx);
+        self.start_initial_scan(cx);
+        self.set_toast(t("Restored default auto-match rules"), cx);
+    }
+
+    pub fn active_rules_summary(&self) -> String {
+        let enabled: Vec<&crate::model::AutoMatchRule> = self
+            .store
+            .auto_match_rules
+            .iter()
+            .filter(|r| r.enabled)
+            .collect();
+        match enabled.as_slice() {
+            [] => t("Configure auto-match rules").to_string(),
+            [only] => only.template.clone(),
+            [first, rest @ ..] => format!("{} +{}", first.template, rest.len()),
+        }
+    }
+
     fn on_open_preferences(
         &mut self,
         _: &OpenPreferences,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_launcher = false;
         self.show_preferences = !self.show_preferences;
+        if self.show_preferences && self.preferences_tab == PreferencesTab::AutoMatch {
+            self.prepare_auto_match_prefs(window, cx);
+        }
         cx.notify();
     }
 
@@ -2261,7 +2576,12 @@ impl BatchDiffWorkspace {
                             .rounded(px(6.0))
                             .px(px(6.0))
                             .py(px(3.0))
-                            .child(Input::new(&self.note_input).appearance(false)),
+                            .child(
+                                Input::new(&self.note_input)
+                                    .appearance(false)
+                                    .px_0()
+                                    .text_size(px(12.0)),
+                            ),
                     )
                     .child(
                         div()
@@ -2398,6 +2718,7 @@ impl BatchDiffWorkspace {
 
         div()
             .id("tab-context-menu-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
