@@ -1,6 +1,6 @@
 [package]
 name = "batchdiff"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "BatchDiff · ONES — Native macOS multi-repo worktree diff reviewer built with GPUI"
 license = "MIT"

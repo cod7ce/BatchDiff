@@ -1,5 +1,6 @@
 pub mod app_view;
 pub mod diff_view;
+pub mod file_icons;
 pub mod launcher;
 pub mod preferences;
 pub mod sidebar;

@@ -1,5 +1,6 @@
 pub mod diff;
 pub mod discovery;
+pub mod stage;
 pub mod status;
 
 use std::path::Path;
@@ -10,6 +11,16 @@ use std::process::{Command, Output};
 pub fn run_git(repo_path: &Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new("git")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .arg("-C")
+        .arg(repo_path)
+        .args(args)
+        .output()
+}
+
+/// Run a mutating `git` command (e.g. `add`, `reset`) with standard index locking.
+pub fn run_git_write(repo_path: &Path, args: &[&str]) -> std::io::Result<Output> {
+    Command::new("git")
         .env("LC_ALL", "C")
         .arg("-C")
         .arg(repo_path)

@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use gpui::HighlightStyle;
 use serde::{Deserialize, Serialize};
 
-/// Scope filter for which working-tree changes to display.
+/// Scope filter for which working-tree / index changes to display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DiffScope {
-    /// Unstaged modifications + untracked files (the primary review target)
+    /// Unstaged modifications + untracked files
+    #[serde(alias = "Untracked")]
     Unstaged,
-    /// Only untracked (`?`) new files
-    Untracked,
+    /// Staged (index) changes ready to commit
+    Staged,
     /// Staged + unstaged + untracked changes against HEAD
     All,
 }
@@ -19,7 +20,7 @@ impl DiffScope {
     pub fn label(self) -> &'static str {
         match self {
             Self::Unstaged => "Unstaged",
-            Self::Untracked => "Untracked",
+            Self::Staged => "Staged",
             Self::All => "All",
         }
     }
@@ -84,11 +85,17 @@ pub struct ChangedFile {
     pub dir: String,
     pub file_name: String,
     pub status: FileStatus,
+    pub staged_status: Option<FileStatus>,
+    pub unstaged_status: Option<FileStatus>,
     pub is_staged: bool,
     pub is_unstaged: bool,
     pub is_untracked: bool,
     pub additions: usize,
     pub deletions: usize,
+    pub staged_additions: usize,
+    pub staged_deletions: usize,
+    pub head_additions: usize,
+    pub head_deletions: usize,
     pub old_path: Option<String>,
 }
 
@@ -96,9 +103,33 @@ impl ChangedFile {
     pub fn matches_scope(&self, scope: DiffScope) -> bool {
         match scope {
             DiffScope::Unstaged => self.is_unstaged || self.is_untracked,
-            DiffScope::Untracked => self.is_untracked,
+            DiffScope::Staged => self.is_staged,
             DiffScope::All => self.is_staged || self.is_unstaged || self.is_untracked,
         }
+    }
+
+    pub fn stats_for_scope(&self, scope: DiffScope) -> (usize, usize) {
+        match scope {
+            DiffScope::Unstaged => (self.additions, self.deletions),
+            DiffScope::Staged => (self.staged_additions, self.staged_deletions),
+            DiffScope::All => (self.head_additions, self.head_deletions),
+        }
+    }
+
+    pub fn status_for_scope(&self, scope: DiffScope) -> FileStatus {
+        match scope {
+            DiffScope::Unstaged => self.unstaged_status.unwrap_or(self.status),
+            DiffScope::Staged => self.staged_status.unwrap_or(self.status),
+            DiffScope::All => self.status,
+        }
+    }
+
+    pub fn can_stage(&self) -> bool {
+        self.is_unstaged || self.is_untracked
+    }
+
+    pub fn can_unstage(&self) -> bool {
+        self.is_staged
     }
 }
 
@@ -190,8 +221,9 @@ impl WorktreeBatch {
         for repo in &self.repos {
             for f in &repo.files {
                 if f.matches_scope(scope) {
-                    add += f.additions;
-                    del += f.deletions;
+                    let (a, d) = f.stats_for_scope(scope);
+                    add += a;
+                    del += d;
                 }
             }
         }

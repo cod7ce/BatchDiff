@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BatchDiff TreeView Redesign Mockup</title>
+<style>
+  :root {
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .top-note {
+    font-size: 12px;
+    color: var(--muted-foreground, #8b949e);
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    background: var(--secondary, rgba(128,128,128,0.1));
+  }
+
+  .mode-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground, #8b949e);
+    font-size: 11.5px;
+    font-family: var(--font-sans);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .mode-btn.active {
+    background: var(--card, rgba(255,255,255,0.12));
+    color: var(--foreground, #f0f6fc);
+    font-weight: 500;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  @media (max-width: 640px) {
+    .grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .col-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+  }
+
+  .col-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground, #e6edf3);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rec-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+
+  .col-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+  }
+
+  /* Simulated BatchDiff Sidebar Surface */
+  .sidebar {
+    --sb-bg: #0b0d11;
+    --sb-border: rgba(255, 255, 255, 0.08);
+    --sb-text: #d6dde6;
+    --sb-muted: #7b8494;
+    --sb-dim: #525b6b;
+    --sb-slash: #4b5563;
+    --sb-guide: rgba(255, 255, 255, 0.09);
+    --sb-guide-active: rgba(255, 255, 255, 0.22);
+    --sb-hover: rgba(255, 255, 255, 0.055);
+    --sb-sel: rgba(255, 255, 255, 0.095);
+    --sb-pill: rgba(255, 255, 255, 0.06);
+    --sb-input: rgba(255, 255, 255, 0.045);
+    --sb-chip: rgba(255, 255, 255, 0.06);
+    --c-mod: #38bdf8;
+    --c-add: #2dd4bf;
+    --c-del: #f87171;
+    --c-ren: #c084fc;
+    --c-dot: #1f8ea8;
+    --c-dot-add: #1e9e89;
+    --c-rev: #34d399;
+
+    background: var(--sb-bg);
+    border: 1px solid var(--sb-border);
+    border-radius: var(--radius);
+    padding: 16px 12px;
+    color: var(--sb-text);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    user-select: none;
+  }
+
+  .wrap.light .sidebar {
+    --sb-bg: #f6f8fa;
+    --sb-border: rgba(15, 23, 42, 0.11);
+    --sb-text: #1f2937;
+    --sb-muted: #64748b;
+    --sb-dim: #94a3b8;
+    --sb-slash: #cbd5e1;
+    --sb-guide: rgba(15, 23, 42, 0.10);
+    --sb-guide-active: rgba(15, 23, 42, 0.28);
+    --sb-hover: rgba(15, 23, 42, 0.045);
+    --sb-sel: rgba(15, 23, 42, 0.085);
+    --sb-pill: rgba(15, 23, 42, 0.055);
+    --sb-input: #ffffff;
+    --sb-chip: rgba(15, 23, 42, 0.055);
+    --c-mod: #0284c7;
+    --c-add: #0d9488;
+    --c-del: #dc2626;
+    --c-ren: #9333ea;
+    --c-dot: #0284c7;
+    --c-dot-add: #0d9488;
+    --c-rev: #059669;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  }
+
+  /* Compact Sidebar Top Chrome */
+  .sb-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 6px 8px;
+  }
+
+  .sb-title {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sb-text);
+    letter-spacing: 0.01em;
+  }
+
+  .sb-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--sb-muted);
+  }
+
+  .icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--sb-muted);
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+  }
+
+  .icon-btn:hover {
+    background: var(--sb-hover);
+    color: var(--sb-text);
+  }
+
+  .sb-scope {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    padding: 2px;
+    background: var(--sb-pill);
+    border: 1px solid var(--sb-border);
+    border-radius: 7px;
+    margin: 0 4px 8px;
+  }
+
+  .scope-item {
+    text-align: center;
+    font-size: 10.5px;
+    padding: 3px 4px;
+    border-radius: 5px;
+    color: var(--sb-muted);
+  }
+
+  .scope-item.active {
+    background: var(--sb-sel);
+    color: var(--sb-text);
+    font-weight: 500;
+  }
+
+  .sb-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 4px 10px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: var(--sb-input);
+    border: 1px solid var(--sb-border);
+    font-size: 11px;
+    color: var(--sb-dim);
+  }
+
+  .kbd {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--sb-chip);
+    color: var(--sb-muted);
+  }
+
+  /* Tree Rows */
+  .tree {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding-right: 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+
+  .row:hover {
+    background: var(--sb-hover);
+  }
+
+  .row.selected {
+    background: var(--sb-sel);
+  }
+
+  .row.repo-row {
+    margin-top: 6px;
+    height: 26px;
+    padding-left: 6px;
+    font-family: var(--font-sans);
+  }
+
+  .row.repo-row:first-child {
+    margin-top: 0;
+  }
+
+  .repo-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--sb-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .repo-branch {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--sb-dim);
+    background: var(--sb-chip);
+    padding: 1px 5px;
+    border-radius: 4px;
+    margin-left: 6px;
+    flex-shrink: 0;
+  }
+
+  .repo-count {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--sb-muted);
+  }
+
+  /* Indent guides */
+  .guides {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+
+  .guide {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--sb-guide);
+  }
+
+  .guide.active {
+    background: var(--sb-guide-active);
+  }
+
+  .chev {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--sb-muted);
+    flex-shrink: 0;
+    margin-right: 4px;
+    transition: transform 0.12s;
+  }
+
+  .chev.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .dir-label {
+    color: var(--sb-text);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dir-label .slash {
+    color: var(--sb-slash);
+    margin: 0 2px;
+  }
+
+  .dir-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--c-dot);
+    flex-shrink: 0;
+    margin-left: 8px;
+  }
+
+  .dir-dot.add {
+    background: var(--c-dot-add);
+  }
+
+  /* File icon + hover review swap */
+  .file-icon-slot {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-right: 7px;
+    flex-shrink: 0;
+  }
+
+  .file-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    letter-spacing: -0.01em;
+  }
+
+  .file-name.mod { color: var(--c-mod); }
+  .file-name.add { color: var(--c-add); }
+  .file-name.del { color: var(--c-del); }
+  .file-name.ren { color: var(--c-ren); }
+
+  .row.reviewed .file-name {
+    opacity: 0.45;
+    text-decoration: line-through;
+  }
+
+  .row.reviewed .file-icon-slot svg {
+    opacity: 0.45;
+  }
+
+  .rev-badge {
+    position: absolute;
+    right: -3px;
+    bottom: -2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: var(--c-rev);
+    color: #052e16;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .row-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 8px;
+    flex-shrink: 0;
+  }
+
+  .diff-stat {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: -0.02em;
+    opacity: 0.85;
+  }
+
+  .diff-stat .p { color: var(--c-add); }
+  .diff-stat .m { color: var(--c-del); margin-left: 2px; }
+
+  .hover-stat {
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+
+  .row:hover .hover-stat,
+  .row.selected .hover-stat {
+    opacity: 0.85;
+  }
+
+  .status-letter {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    width: 12px;
+    text-align: right;
+  }
+
+  .status-letter.mod { color: var(--c-mod); }
+  .status-letter.add { color: var(--c-add); }
+  .status-letter.del { color: var(--c-del); }
+  .status-letter.ren { color: var(--c-ren); }
+
+  .rev-check-pill {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1px solid var(--sb-guide-active);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: transparent;
+    transition: all 0.12s;
+  }
+
+  .row.reviewed .rev-check-pill {
+    border-color: var(--c-rev);
+    background: rgba(52, 211, 153, 0.16);
+    color: var(--c-rev);
+  }
+
+  .row:not(.reviewed) .rev-check-pill.hover-only {
+    opacity: 0;
+  }
+
+  .row:hover .rev-check-pill.hover-only {
+    opacity: 0.85;
+  }
+
+  /* Legend / Spec Strip */
+  .spec-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  @media (max-width: 640px) {
+    .spec-strip {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .spec-box {
+    padding: 16px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border, rgba(128,128,128,0.2));
+    background: var(--card, rgba(128,128,128,0.06));
+  }
+
+  .spec-box h4 {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--foreground, #e6edf3);
+    margin-bottom: 4px;
+  }
+
+  .spec-box p {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--muted-foreground, #8b949e);
+  }
+</style>
+</head>
+<body>
+<div class="wrap" id="rootWrap">
+  <div class="top-bar">
+    <div class="top-note">支持点击行切换选中、点击目录折叠、点击审阅状态体验交互</div>
+    <div class="mode-switch">
+      <button class="mode-btn active" id="btnDark" type="button">深色预览</button>
+      <button class="mode-btn" id="btnLight" type="button">浅色预览</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 方案 A：极致还原参考图 -->
+    <div class="col">
+      <div class="col-head">
+        <div class="col-title">方案 A · 极简还原版 <span class="rec-tag">推荐</span></div>
+        <div class="col-sub">100% 贴近参考图气质</div>
+      </div>
+      <div class="sidebar" data-variant="a">
+        <div class="sb-header">
+          <span class="sb-title">Files</span>
+          <div class="sb-header-right">
+            <span>7</span>
+            <button class="icon-btn" type="button" title="折叠全部">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 3.5L8 6.5L11 3.5"/>
+                <path d="M5 12.5L8 9.5L11 12.5"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="sb-scope">
+          <div class="scope-item active">未暂存 7</div>
+          <div class="scope-item">未跟踪 2</div>
+          <div class="scope-item">全部</div>
+        </div>
+        <div class="sb-search">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <span>筛选仓库或文件…</span>
+          <span class="kbd">⌘K</span>
+        </div>
+
+        <div class="tree" id="treeA"></div>
+      </div>
+    </div>
+
+    <!-- 方案 B：信息增强版 -->
+    <div class="col">
+      <div class="col-head">
+        <div class="col-title">方案 B · 审阅信息增强版</div>
+        <div class="col-sub">常驻行数 + 审阅勾选</div>
+      </div>
+      <div class="sidebar" data-variant="b">
+        <div class="sb-header">
+          <span class="sb-title">Files</span>
+          <div class="sb-header-right">
+            <span>7</span>
+            <button class="icon-btn" type="button" title="折叠全部">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 3.5L8 6.5L11 3.5"/>
+                <path d="M5 12.5L8 9.5L11 12.5"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="sb-scope">
+          <div class="scope-item active">未暂存 7</div>
+          <div class="scope-item">未跟踪 2</div>
+          <div class="scope-item">全部</div>
+        </div>
+        <div class="sb-search">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <span>筛选仓库或文件…</span>
+          <span class="kbd">⌘K</span>
+        </div>
+
+        <div class="tree" id="treeB"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spec-strip">
+    <div class="spec-box">
+      <h4>1. 树形层级 & 引导线</h4>
+      <p>细线条 SVG 折叠箭头 + 逐级垂直缩进引导线（当前选中路径微微提亮），单子目录压缩为 <code>assets / icons</code>，目录右侧用极简圆点 <code>•</code> 指示变更。</p>
+    </div>
+    <div class="spec-box">
+      <h4>2. 文件类型图标 & 状态色</h4>
+      <p>内置常见语言/文件 SVG 图标（Rust、SVG、YAML、JS/TS、HTML、JSON、MD、Go 等）；文件名与右侧字母 <code>A / M / D / R</code> 统一状态色，选中态用整行圆角胶囊底色。</p>
+    </div>
+    <div class="spec-box">
+      <h4>3. 审阅状态 & 变更行数取舍</h4>
+      <p><strong>方案 A</strong> 默认最纯净：仅选中/悬停时显示 <code>+N -M</code> 和审阅按钮，已审阅文件图标角标带绿勾；<strong>方案 B</strong> 常驻紧凑 <code>+N</code> 与右侧审阅圆圈。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  const ICONS = {
+    svg: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="6.2" cy="6.2" r="3.4" fill="#9a6434"/>
+      <rect x="6.6" y="6.6" width="6.2" height="6.2" rx="1.4" fill="#f59e56"/>
+    </svg>`,
+    rs: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="8" r="5.6" stroke="#f59e56" stroke-width="1.6" stroke-dasharray="2.1 1.1"/>
+      <text x="8" y="10.6" text-anchor="middle" fill="#f59e56" font-size="7.8" font-weight="800" font-family="ui-monospace, Menlo, monospace">R</text>
+    </svg>`,
+    yaml: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2.2" y="2" width="11.6" height="12" rx="2.2" fill="rgba(244,114,182,0.18)" stroke="#f472b6" stroke-width="1.2"/>
+      <path d="M5.2 5.4L8 8.3L10.8 5.4M8 8.3V11.2" stroke="#f472b6" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+    js: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="2" width="12" height="12" rx="2.4" fill="#eab308"/>
+      <text x="8.3" y="11.3" text-anchor="middle" fill="#18181b" font-size="7.2" font-weight="800" font-family="ui-sans-serif, system-ui">JS</text>
+    </svg>`,
+    html: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path d="M5.6 5.2L2.8 8L5.6 10.8M10.4 5.2L13.2 8L10.4 10.8M8.8 4.2L7.2 11.8" stroke="#fb923c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`
+  };
+
+  const CHEV_SVG = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>`;
+  const CHECK_SM = `<svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.2L4.2 7.4L8.2 2.8"/></svg>`;
+
+  const SAMPLE = [
+    {
+      type: 'repo',
+      id: 'r1',
+      name: 'BatchDiff',
+      branch: 'main',
+      count: 5,
+      children: [
+        {
+          type: 'dir',
+          id: 'd1',
+          parts: ['assets', 'icons'],
+          depth: 0,
+          dot: 'add',
+          children: [
+            { type: 'file', id: 'f1', name: 'diff-split.svg', icon: 'svg', status: 'add', letter: 'A', add: 4, del: 0, depth: 1, reviewed: false },
+            { type: 'file', id: 'f2', name: 'diff-unified.svg', icon: 'svg', status: 'add', letter: 'A', add: 5, del: 0, depth: 1, reviewed: false },
+          ]
+        },
+        {
+          type: 'dir',
+          id: 'd2',
+          parts: ['src'],
+          depth: 0,
+          dot: 'mod',
+          children: [
+            { type: 'file', id: 'f3', name: 'main.rs', icon: 'rs', status: 'mod', letter: 'M', add: 74, del: 24, depth: 1, reviewed: true },
+            {
+              type: 'dir',
+              id: 'd3',
+              parts: ['ui'],
+              depth: 1,
+              dot: 'mod',
+              children: [
+                { type: 'file', id: 'f4', name: 'app_view.rs', icon: 'rs', status: 'mod', letter: 'M', add: 63, del: 38, depth: 2, reviewed: false },
+                { type: 'file', id: 'f5', name: 'diff_view.rs', icon: 'rs', status: 'mod', letter: 'M', add: 260, del: 56, depth: 2, reviewed: false },
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      type: 'repo',
+      id: 'r2',
+      name: 'ones-performance-test',
+      branch: 'main',
+      count: 2,
+      children: [
+        {
+          type: 'dir',
+          id: 'd4',
+          parts: ['customers', 'default', 'profiles'],
+          depth: 0,
+          dot: 'mod',
+          children: [
+            { type: 'file', id: 'f6', name: 'load.yaml', icon: 'yaml', status: 'mod', letter: 'M', add: 8, del: 4, depth: 1, reviewed: false },
+          ]
+        },
+        {
+          type: 'dir',
+          id: 'd5',
+          parts: ['tools'],
+          depth: 0,
+          dot: 'mod',
+          children: [
+            { type: 'file', id: 'f7', name: 'report-guide.js', icon: 'js', status: 'mod', letter: 'M', add: 28, del: 0, depth: 1, reviewed: false },
+          ]
+        }
+      ]
+    }
+  ];
+
+  const state = {
+    a: { selected: 'f4', collapsed: new Set(), reviewed: new Set(['f3']) },
+    b: { selected: 'f4', collapsed: new Set(), reviewed: new Set(['f3']) }
+  };
+
+  function indentPx(depth) {
+    return 10 + depth * 16;
+  }
+
+  function buildGuides(depth, activeBranch) {
+    if (depth === 0) return '';
+    let html = '<div class="guides">';
+    for (let i = 0; i < depth; i++) {
+      const left = 10 + i * 16 + 7;
+      const isActive = activeBranch && i === depth - 1;
+      html += `<span class="guide${isActive ? ' active' : ''}" style="left:${left}px"></span>`;
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function hasSelectedDescendant(node, selId) {
+    if (node.id === selId) return true;
+    if (!node.children) return false;
+    return node.children.some(c => hasSelectedDescendant(c, selId));
+  }
+
+  function renderTree(variant) {
+    const container = document.getElementById(variant === 'a' ? 'treeA' : 'treeB');
+    const st = state[variant];
+    let html = '';
+
+    function walk(node, parentActive) {
+      if (node.type === 'repo') {
+        const isCol = st.collapsed.has(node.id);
+        html += `<div class="row repo-row" data-toggle="${node.id}">
+          <span class="chev${isCol ? ' collapsed' : ''}">${CHEV_SVG}</span>
+          <span class="repo-name">${node.name}</span>
+          <span class="repo-branch">${node.branch}</span>
+          <span class="repo-count">${node.count}</span>
+        </div>`;
+        if (!isCol) {
+          node.children.forEach(c => walk(c, false));
+        }
+        return;
+      }
+
+      if (node.type === 'dir') {
+        const isCol = st.collapsed.has(node.id);
+        const branchActive = hasSelectedDescendant(node, st.selected);
+        const label = node.parts.map(p => p).join('<span class="slash">/</span>');
+        html += `<div class="row dir-row" style="padding-left:${indentPx(node.depth)}px" data-toggle="${node.id}">
+          ${buildGuides(node.depth, parentActive)}
+          <span class="chev${isCol ? ' collapsed' : ''}">${CHEV_SVG}</span>
+          <span class="dir-label">${label}</span>
+          <span class="dir-dot${node.dot === 'add' ? ' add' : ''}"></span>
+        </div>`;
+        if (!isCol) {
+          node.children.forEach(c => walk(c, branchActive));
+        }
+        return;
+      }
+
+      if (node.type === 'file') {
+        const isSel = st.selected === node.id;
+        const isRev = st.reviewed.has(node.id);
+        const statHtml = `<span class="diff-stat${variant === 'a' ? ' hover-stat' : ''}">` +
+          (node.add > 0 ? `<span class="p">+${node.add}</span>` : '') +
+          (node.del > 0 ? `<span class="m">-${node.del}</span>` : '') +
+          `</span>`;
+
+        const revControl = variant === 'a'
+          ? (isRev ? `<span class="rev-badge">${CHECK_SM}</span>` : '')
+          : '';
+
+        const rightCheck = variant === 'b'
+          ? `<span class="rev-check-pill${isRev ? '' : ' hover-only'}" data-rev="${node.id}" title="标记已审阅">${CHECK_SM}</span>`
+          : '';
+
+        html += `<div class="row file-row${isSel ? ' selected' : ''}${isRev ? ' reviewed' : ''}" style="padding-left:${indentPx(node.depth) + 4}px" data-select="${node.id}">
+          ${buildGuides(node.depth, parentActive)}
+          <span class="file-icon-slot" data-rev="${node.id}" title="点击切换已审阅">${ICONS[node.icon] || ICONS.rs}${revControl}</span>
+          <span class="file-name ${node.status}">${node.name}</span>
+          <span class="row-right">
+            ${statHtml}
+            ${rightCheck}
+            <span class="status-letter ${node.status}">${node.letter}</span>
+          </span>
+        </div>`;
+      }
+    }
+
+    SAMPLE.forEach(repo => walk(repo, false));
+    container.innerHTML = html;
+
+    container.querySelectorAll('[data-toggle]').forEach(el => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-toggle');
+        if (st.collapsed.has(id)) st.collapsed.delete(id);
+        else st.collapsed.add(id);
+        renderTree(variant);
+      });
+    });
+
+    container.querySelectorAll('[data-rev]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = el.getAttribute('data-rev');
+        if (st.reviewed.has(id)) st.reviewed.delete(id);
+        else st.reviewed.add(id);
+        renderTree(variant);
+      });
+    });
+
+    container.querySelectorAll('[data-select]').forEach(el => {
+      el.addEventListener('click', () => {
+        st.selected = el.getAttribute('data-select');
+        renderTree(variant);
+      });
+    });
+  }
+
+  renderTree('a');
+  renderTree('b');
+
+  document.getElementById('btnDark').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.remove('light');
+    document.getElementById('btnDark').classList.add('active');
+    document.getElementById('btnLight').classList.remove('active');
+  });
+  document.getElementById('btnLight').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.add('light');
+    document.getElementById('btnLight').classList.add('active');
+    document.getElementById('btnDark').classList.remove('active');
+  });
+</script>
+</body>
+</html>

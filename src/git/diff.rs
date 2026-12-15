@@ -39,7 +39,18 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
                 )
             }
         }
-        DiffScope::Untracked => return load_untracked_file(&file.repo_path.join(rel)),
+        DiffScope::Staged => run_git(
+            &file.repo_path,
+            &[
+                "diff",
+                "--cached",
+                &u_arg,
+                "--no-color",
+                "--no-ext-diff",
+                "--",
+                rel,
+            ],
+        ),
         DiffScope::All => run_git(
             &file.repo_path,
             &[

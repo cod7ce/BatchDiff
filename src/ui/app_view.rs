@@ -1,28 +1,32 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, UniformListScrollHandle, Window, WindowAppearance, div, px, svg,
+    App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, UniformListScrollHandle, Window, WindowAppearance, div, px, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode};
+use gpui_component::tooltip::Tooltip;
 
 use crate::git::diff::load_file_diff;
 use crate::git::discovery::{
     build_custom_batch, build_group_batch, default_worktrees_root, discover_batches_in_root,
     refresh_batch,
 };
+use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
 use crate::locale::{self, Language, is_zh, t};
 use crate::model::{
-    BatchOrigin, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey, RenderedFileDiff,
-    ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
+    BatchOrigin, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey, FileStatus,
+    RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
 };
 use crate::state::AppStateStore;
 use crate::syntax::build_rendered_diff;
@@ -54,8 +58,11 @@ pub enum PreferencesTab {
 pub enum SidebarRow {
     RepoHeader {
         repo_name: String,
+        repo_path: PathBuf,
         branch: String,
         file_count: usize,
+        has_unstaged: bool,
+        has_staged: bool,
         collapsed: bool,
         is_clean: bool,
         has_error: bool,
@@ -65,7 +72,9 @@ pub enum SidebarRow {
         display_name: String,
         full_path: String,
         depth: usize,
+        #[allow(dead_code)]
         file_count: usize,
+        dot_status: FileStatus,
         collapsed: bool,
     },
     FileItem {
@@ -134,9 +143,11 @@ pub struct BatchDiffWorkspace {
     pub selected_line_no: Option<usize>,
     pub horiz_offset: f32,
 
-    // Scroll handles
+    // Scroll handles & minimap interaction
     pub sidebar_scroll: UniformListScrollHandle,
     pub diff_scroll: UniformListScrollHandle,
+    pub minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub dragging_minimap: bool,
 
     // Inputs & subscriptions
     pub filter_input: Entity<InputState>,
@@ -318,6 +329,8 @@ impl BatchDiffWorkspace {
             horiz_offset: 0.0,
             sidebar_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_minimap: false,
             filter_input,
             note_input,
             launcher_search_input,
@@ -880,11 +893,16 @@ impl BatchDiffWorkspace {
 
             self.total_matching_files += matching_files.len();
             let collapsed = self.closed_repos.contains(&repo.repo_name);
+            let has_unstaged = repo.files.iter().any(|f| f.can_stage());
+            let has_staged = repo.files.iter().any(|f| f.can_unstage());
 
             self.sidebar_rows.push(SidebarRow::RepoHeader {
                 repo_name: repo.repo_name.clone(),
+                repo_path: repo.path.clone(),
                 branch: repo.branch.clone(),
                 file_count: matching_files.len(),
+                has_unstaged,
+                has_staged,
                 collapsed,
                 is_clean,
                 has_error: repo.error.is_some(),
@@ -897,6 +915,7 @@ impl BatchDiffWorkspace {
             crate::ui::tree::emit_repo_tree_rows(
                 &repo.repo_name,
                 &matching_files,
+                self.diff_scope,
                 &self.closed_dirs,
                 &mut self.sidebar_rows,
                 &mut self.visible_files,
@@ -1021,6 +1040,167 @@ impl BatchDiffWorkspace {
             self.rebuild_sidebar_rows(cx);
         }
         cx.notify();
+    }
+
+    fn run_stage_op(
+        &mut self,
+        success_toast: String,
+        op: impl FnOnce() -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self.active_batch_idx else {
+            return;
+        };
+        let Some(batch_snapshot) = self.batches.get(idx).cloned() else {
+            return;
+        };
+        let prev_key = self.selected_key.clone();
+        let prev_idx = prev_key
+            .as_ref()
+            .and_then(|k| self.visible_files.iter().position(|f| &f.key == k));
+
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = op();
+                    let refreshed = refresh_batch(&batch_snapshot);
+                    (result, refreshed)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let (result, refreshed) = outcome;
+                if let Some(slot) = this.batches.get_mut(idx) {
+                    *slot = refreshed;
+                }
+                this.diff_cache.clear();
+                this.rebuild_sidebar_rows(cx);
+
+                if let Some(ref key) = prev_key
+                    && this.visible_files.iter().any(|f| &f.key == key)
+                {
+                    this.load_selected_diff(cx);
+                } else if !this.visible_files.is_empty() {
+                    let next_idx = prev_idx
+                        .unwrap_or(0)
+                        .min(this.visible_files.len().saturating_sub(1));
+                    let next_key = this.visible_files[next_idx].key.clone();
+                    this.select_file(next_key, false, cx);
+                } else {
+                    this.selected_key = None;
+                    this.current_diff = None;
+                }
+
+                match result {
+                    Ok(()) => this.set_toast(success_toast, cx),
+                    Err(err) => this.set_toast(err, cx),
+                }
+            });
+        });
+
+        self._scan_task = Some(task);
+    }
+
+    pub fn stage_file_item(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
+        let name = file.file_name.clone();
+        let toast = if is_zh() {
+            format!("已暂存 {name}")
+        } else {
+            format!("Staged {name}")
+        };
+        self.run_stage_op(
+            toast,
+            move || stage_file(&file.repo_path, &file.key.rel_path, file.old_path.as_deref()),
+            cx,
+        );
+    }
+
+    pub fn unstage_file_item(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
+        let name = file.file_name.clone();
+        let toast = if is_zh() {
+            format!("已取消暂存 {name}")
+        } else {
+            format!("Unstaged {name}")
+        };
+        self.run_stage_op(
+            toast,
+            move || unstage_file(&file.repo_path, &file.key.rel_path, file.old_path.as_deref()),
+            cx,
+        );
+    }
+
+    pub fn stage_repo_all(&mut self, repo_name: String, repo_path: PathBuf, cx: &mut Context<Self>) {
+        let toast = if is_zh() {
+            format!("已暂存 {repo_name} 全部变更")
+        } else {
+            format!("Staged all changes in {repo_name}")
+        };
+        self.run_stage_op(toast, move || stage_repo(&repo_path), cx);
+    }
+
+    pub fn unstage_repo_all(
+        &mut self,
+        repo_name: String,
+        repo_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let toast = if is_zh() {
+            format!("已取消暂存 {repo_name} 全部变更")
+        } else {
+            format!("Unstaged all changes in {repo_name}")
+        };
+        self.run_stage_op(toast, move || unstage_repo(&repo_path), cx);
+    }
+
+    pub fn stage_all_in_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.active_batch() else {
+            return;
+        };
+        let repo_paths: Vec<PathBuf> = batch
+            .repos
+            .iter()
+            .filter(|r| r.files.iter().any(|f| f.can_stage()))
+            .map(|r| r.path.clone())
+            .collect();
+        if repo_paths.is_empty() {
+            return;
+        }
+        self.run_stage_op(
+            t("Staged all changes in batch").to_string(),
+            move || {
+                for p in &repo_paths {
+                    stage_repo(p)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    pub fn unstage_all_in_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.active_batch() else {
+            return;
+        };
+        let repo_paths: Vec<PathBuf> = batch
+            .repos
+            .iter()
+            .filter(|r| r.files.iter().any(|f| f.can_unstage()))
+            .map(|r| r.path.clone())
+            .collect();
+        if repo_paths.is_empty() {
+            return;
+        }
+        self.run_stage_op(
+            t("Unstaged all changes in batch").to_string(),
+            move || {
+                for p in &repo_paths {
+                    unstage_repo(p)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
     }
 
     pub fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
@@ -1217,8 +1397,11 @@ impl BatchDiffWorkspace {
     }
 
     // Action handlers
-    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        if self.sidebar_collapsed {
+            self.focus.focus(window);
+        }
         cx.notify();
     }
 
@@ -1700,10 +1883,9 @@ impl BatchDiffWorkspace {
                             .child(format!("{rev_done}/{rev_total}")),
                     ),
             )
-            // Split | Unified toggle
+            // Unified | Split compact icon toggle
             .child(
                 div()
-                    .w(px(116.0))
                     .flex()
                     .items_center()
                     .bg(Palette::pill_track_bg())
@@ -1712,8 +1894,18 @@ impl BatchDiffWorkspace {
                     .rounded(px(6.0))
                     .p(px(2.0))
                     .gap(px(2.0))
-                    .child(self.render_mode_btn(DiffMode::Split, t("Split"), cx))
-                    .child(self.render_mode_btn(DiffMode::Unified, t("Unified"), cx)),
+                    .child(self.render_mode_btn(
+                        DiffMode::Unified,
+                        "icons/diff-unified.svg",
+                        t("Unified"),
+                        cx,
+                    ))
+                    .child(self.render_mode_btn(
+                        DiffMode::Split,
+                        "icons/diff-split.svg",
+                        t("Split"),
+                        cx,
+                    )),
             )
             // AI Review Notes icon button (matching clean icon style, with accent dot when notes exist)
             .child(
@@ -1796,50 +1988,50 @@ impl BatchDiffWorkspace {
     fn render_mode_btn(
         &self,
         mode: DiffMode,
+        icon_path: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.diff_mode == mode;
+        let id = match mode {
+            DiffMode::Split => "mode-split",
+            DiffMode::Unified => "mode-unified",
+        };
         div()
-            .id(SharedString::from(format!("mode-{label}")))
+            .id(id)
+            .w(px(26.0))
             .h(px(20.0))
-            .px(px(6.0))
-            .rounded(px(4.0))
+            .rounded(px(4.5))
             .cursor_pointer()
-            .flex_1()
-            .min_w_0()
             .flex()
             .items_center()
             .justify_center()
-            .whitespace_nowrap()
             .bg(if active {
                 Palette::seg_active_bg()
             } else {
                 gpui::transparent_black()
-            })
-            .text_size(px(11.0))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
-            .text_color(if active {
-                Palette::seg_active_text()
-            } else {
-                Palette::text_muted()
             })
             .hover(|s| {
                 if active {
                     s
                 } else {
                     s.bg(Palette::row_hover())
-                        .text_color(Palette::text_primary())
                 }
             })
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_mode(mode, cx);
             }))
-            .child(label)
+            .child(
+                svg()
+                    .path(icon_path)
+                    .size(px(13.5))
+                    .text_color(if active {
+                        Palette::seg_active_text()
+                    } else {
+                        Palette::text_muted()
+                    }),
+            )
     }
 
     fn render_notes_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2309,7 +2501,7 @@ impl BatchDiffWorkspace {
                         Some(msg) => div().text_color(Palette::accent_text()).child(msg),
                         None => div()
                             .text_color(Palette::text_dim())
-                            .child(t("Read-only review mode")),
+                            .child(t("Safe review · Staging")),
                     }),
             )
             .child(
@@ -2390,6 +2582,8 @@ impl Render for BatchDiffWorkspace {
                     let x: f32 = ev.position.x.into();
                     this.sidebar_width = x.clamp(190.0, 440.0);
                     cx.notify();
+                } else if this.dragging_minimap {
+                    this.scroll_diff_from_minimap_y(ev.position.y, cx);
                 }
             }))
             .on_mouse_up(
@@ -2399,6 +2593,10 @@ impl Render for BatchDiffWorkspace {
                         this.dragging_sidebar = false;
                         this.store.sidebar_width = this.sidebar_width;
                         this.store.save();
+                        cx.notify();
+                    }
+                    if this.dragging_minimap {
+                        this.dragging_minimap = false;
                         cx.notify();
                     }
                 }),

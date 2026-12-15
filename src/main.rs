@@ -75,6 +75,42 @@ impl AssetSource for Assets {
             "icons/notes.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/notes.svg"
             )))),
+            "icons/diff-split.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/diff-split.svg"
+            )))),
+            "icons/diff-unified.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/diff-unified.svg"
+            )))),
+            "icons/chevron-down.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/chevron-down.svg"
+            )))),
+            "icons/chevron-right.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/chevron-right.svg"
+            )))),
+            "icons/fold-all.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/fold-all.svg"
+            )))),
+            "icons/file-rust.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-rust.svg"
+            )))),
+            "icons/file-code.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-code.svg"
+            )))),
+            "icons/file-json.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-json.svg"
+            )))),
+            "icons/file-yaml.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-yaml.svg"
+            )))),
+            "icons/file-md.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-md.svg"
+            )))),
+            "icons/file-shell.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-shell.svg"
+            )))),
+            "icons/file-generic.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/file-generic.svg"
+            )))),
             _ => ComponentAssets.load(path),
         }
     }
@@ -94,6 +130,18 @@ impl AssetSource for Assets {
             "icons/copy.svg",
             "icons/external.svg",
             "icons/notes.svg",
+            "icons/diff-split.svg",
+            "icons/diff-unified.svg",
+            "icons/chevron-down.svg",
+            "icons/chevron-right.svg",
+            "icons/fold-all.svg",
+            "icons/file-rust.svg",
+            "icons/file-code.svg",
+            "icons/file-json.svg",
+            "icons/file-yaml.svg",
+            "icons/file-md.svg",
+            "icons/file-shell.svg",
+            "icons/file-generic.svg",
         ] {
             if asset.starts_with(path) {
                 paths.push(asset.into());
@@ -253,15 +301,10 @@ pub fn apply_app_menus(lang: locale::Language, cx: &mut App) {
     ]);
 }
 
-fn bind_shortcuts(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(win) = cx.active_window() {
-            let _ = win.update(cx, |_, window, _| window.remove_window());
-        }
-    });
+const WORKSPACE_NON_INPUT_CONTEXT: &str = "Workspace && !Input";
 
-    cx.bind_keys([
+fn workspace_key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", OpenPreferences, None),
         KeyBinding::new("cmd-t", OpenTabLauncher, None),
@@ -272,15 +315,15 @@ fn bind_shortcuts(cx: &mut App) {
         KeyBinding::new("cmd-k", FocusFilter, None),
         KeyBinding::new("cmd-f", FocusFilter, None),
         KeyBinding::new("cmd-r", RefreshBatch, None),
-        KeyBinding::new("cmd-down", NextFile, Some("Workspace")),
-        KeyBinding::new("cmd-up", PrevFile, Some("Workspace")),
-        KeyBinding::new("j", NextFile, Some("Workspace")),
-        KeyBinding::new("k", PrevFile, Some("Workspace")),
-        KeyBinding::new("]", NextHunk, Some("Workspace")),
-        KeyBinding::new("[", PrevHunk, Some("Workspace")),
-        KeyBinding::new("r", ToggleReviewed, Some("Workspace")),
-        KeyBinding::new("s", ToggleSplitMode, Some("Workspace")),
-        KeyBinding::new("e", ExpandContext, Some("Workspace")),
+        KeyBinding::new("cmd-down", NextFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("cmd-up", PrevFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("j", NextFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("k", PrevFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("]", NextHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("[", PrevHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("r", ToggleReviewed, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("s", ToggleSplitMode, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("e", ExpandContext, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("cmd-shift-n", ToggleNotesPanel, None),
         KeyBinding::new("cmd-shift-c", CopyAiReview, None),
         KeyBinding::new("cmd-o", OpenInEditor, None),
@@ -288,13 +331,24 @@ fn bind_shortcuts(cx: &mut App) {
         KeyBinding::new("cmd-+", FontSizeUp, None),
         KeyBinding::new("cmd--", FontSizeDown, None),
         KeyBinding::new("cmd-0", FontSizeReset, None),
-        KeyBinding::new("h", ScrollLeft, Some("Workspace")),
-        KeyBinding::new("l", ScrollRight, Some("Workspace")),
-        KeyBinding::new("left", ScrollLeft, Some("Workspace")),
-        KeyBinding::new("right", ScrollRight, Some("Workspace")),
-        KeyBinding::new("0", ScrollHorizReset, Some("Workspace")),
+        KeyBinding::new("h", ScrollLeft, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("l", ScrollRight, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("left", ScrollLeft, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("right", ScrollRight, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("0", ScrollHorizReset, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("escape", CloseOverlay, Some("Workspace")),
-    ]);
+    ]
+}
+
+fn bind_shortcuts(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &CloseWindow, cx| {
+        if let Some(win) = cx.active_window() {
+            let _ = win.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+
+    cx.bind_keys(workspace_key_bindings());
 
     let lang = state::AppStateStore::load().language;
     locale::set_language(lang);
@@ -343,4 +397,64 @@ fn main() {
         }
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyContext, Keymap, Keystroke};
+
+    #[test]
+    fn single_key_and_nav_shortcuts_do_not_match_inside_input() {
+        let keymap = Keymap::new(workspace_key_bindings());
+        let workspace_ctx = KeyContext::parse("Workspace").unwrap();
+        let input_ctx = KeyContext::parse("Input").unwrap();
+
+        let workspace_only = [workspace_ctx.clone()];
+        let inside_input = [workspace_ctx, input_ctx];
+
+        for key in [
+            "j",
+            "k",
+            "]",
+            "[",
+            "r",
+            "s",
+            "e",
+            "h",
+            "l",
+            "0",
+            "left",
+            "right",
+            "cmd-down",
+            "cmd-up",
+        ] {
+            let ks = Keystroke::parse(key).unwrap();
+            let (ws_matches, _) = keymap.bindings_for_input(&[ks.clone()], &workspace_only);
+            assert!(
+                !ws_matches.is_empty(),
+                "expected `{key}` to match in Workspace context"
+            );
+
+            let (input_matches, _) = keymap.bindings_for_input(&[ks], &inside_input);
+            assert!(
+                input_matches.is_empty(),
+                "expected `{key}` NOT to match inside Input context, got {:?}",
+                input_matches
+                    .iter()
+                    .map(|b| b.action().name())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // Escape and global Cmd shortcuts remain available as fallbacks/app-level actions.
+        for key in ["escape", "cmd-k", "cmd-f", "cmd-t", "cmd-,"] {
+            let ks = Keystroke::parse(key).unwrap();
+            let (input_matches, _) = keymap.bindings_for_input(&[ks], &inside_input);
+            assert!(
+                !input_matches.is_empty(),
+                "expected `{key}` to remain bound inside Input context"
+            );
+        }
+    }
 }

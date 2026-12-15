@@ -139,8 +139,17 @@ fn chinese(english: &str) -> Option<&'static str> {
         // Sidebar
         "Changed Files" => "变更文件",
         "Unstaged" => "未暂存",
+        "Staged" => "已暂存",
         "Untracked" => "未跟踪",
         "All" => "全部",
+        "Stage" => "暂存",
+        "Unstage" => "取消暂存",
+        "Stage All" => "全部暂存",
+        "Unstage All" => "全部取消",
+        "Stage file" => "暂存此文件",
+        "Unstage file" => "取消暂存此文件",
+        "Stage all in repo" => "暂存此仓库全部变更",
+        "Unstage all in repo" => "取消暂存此仓库全部变更",
         "Filter repo or file…" => "筛选仓库或文件…",
         "Dirty only" => "仅变更",
         "Unreviewed" => "未审阅",
@@ -150,6 +159,8 @@ fn chinese(english: &str) -> Option<&'static str> {
         "No matching files in current batch." => "当前批次下没有匹配的文件。",
         "All changed files in this batch are reviewed!" => "当前批次的变更文件已全部审阅！",
         "No unstaged changes in this batch." => "当前批次没有未暂存的变更。",
+        "No staged changes in this batch." => "当前批次没有已暂存的变更。",
+        "No changes in this batch." => "当前批次没有变更。",
 
         // Tab bar & Main chrome
         "Custom" => "自定义分组",
@@ -166,6 +177,7 @@ fn chinese(english: &str) -> Option<&'static str> {
         "FSEvents live" => "实时监听中",
         "Manual refresh" => "手动刷新",
         "Read-only review mode" => "只读审阅模式",
+        "Safe review · Staging" => "安全审阅 · 支持暂存",
         "⌘T New Tab/Group" => "⌘T 新建标签/分组",
         "⌘R Refresh" => "⌘R 刷新",
         "J/K Files" => "J/K 切文件",
@@ -183,7 +195,9 @@ fn chinese(english: &str) -> Option<&'static str> {
         "○ Reviewed" => "○ 审阅",
         "Read-only" => "只读",
         "Working Tree" => "工作区",
+        "Staged (Index)" => "暂存区 (Index)",
         "HEAD → Working Tree" => "HEAD → 工作区",
+        "HEAD → Staged" => "HEAD → 暂存区",
         "Scanning worktrees across repositories…" => "正在跨仓库扫描 Worktrees…",
         "No file selected" => "未选择文件",
         "Pick a worktree batch from the top bar or press ⌘R to refresh." => {
@@ -231,6 +245,8 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Saved review note for AI" => "已保存 AI 审阅备注",
         "Copied batch approval summary for AI" => "已复制审阅通过摘要",
         "Reset reviewed state for active batch" => "已重置当前批次的审阅状态",
+        "Staged all changes in batch" => "已暂存当前批次全部变更",
+        "Unstaged all changes in batch" => "已取消暂存当前批次全部变更",
 
         _ => return None,
     })

@@ -43,15 +43,24 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
 
     let (branch, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
 
-    // Fetch numstat for unstaged and staged diffs so the sidebar shows accurate +add -del badges.
+    // Fetch numstat for unstaged and staged diffs so each scope shows accurate +add -del badges.
     if !files.is_empty() {
         let unstaged_stats = read_numstat(&path, &["diff", "--numstat", "-z"]);
         let staged_stats = read_numstat(&path, &["diff", "--cached", "--numstat", "-z"]);
+        let needs_head_stats = files.iter().any(|f| f.is_staged && f.is_unstaged);
+        let head_stats = if needs_head_stats {
+            read_numstat(&path, &["diff", "HEAD", "--numstat", "-z"])
+        } else {
+            HashMap::new()
+        };
 
         for file in &mut files {
             if file.is_untracked {
-                file.additions = count_untracked_lines(&path.join(&file.key.rel_path));
+                let lines = count_untracked_lines(&path.join(&file.key.rel_path));
+                file.additions = lines;
                 file.deletions = 0;
+                file.head_additions = lines;
+                file.head_deletions = 0;
             } else {
                 let (ua, ud) = unstaged_stats
                     .get(&file.key.rel_path)
@@ -61,12 +70,23 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
                     .get(&file.key.rel_path)
                     .copied()
                     .unwrap_or((0, 0));
-                if file.is_unstaged {
-                    file.additions = ua;
-                    file.deletions = ud;
+                file.additions = ua;
+                file.deletions = ud;
+                file.staged_additions = sa;
+                file.staged_deletions = sd;
+                if file.is_staged && file.is_unstaged {
+                    let (ha, hd) = head_stats
+                        .get(&file.key.rel_path)
+                        .copied()
+                        .unwrap_or((sa + ua, sd + ud));
+                    file.head_additions = ha;
+                    file.head_deletions = hd;
+                } else if file.is_staged {
+                    file.head_additions = sa;
+                    file.head_deletions = sd;
                 } else {
-                    file.additions = sa;
-                    file.deletions = sd;
+                    file.head_additions = ua;
+                    file.head_deletions = ud;
                 }
             }
         }
@@ -146,11 +166,17 @@ pub fn parse_porcelain_v2_z(
                 dir,
                 file_name,
                 status: FileStatus::Unmerged,
+                staged_status: Some(FileStatus::Unmerged),
+                unstaged_status: Some(FileStatus::Unmerged),
                 is_staged: true,
                 is_unstaged: true,
                 is_untracked: false,
                 additions: 0,
                 deletions: 0,
+                staged_additions: 0,
+                staged_deletions: 0,
+                head_additions: 0,
+                head_deletions: 0,
                 old_path: None,
             });
         } else if let Some(path_str) = line.strip_prefix("? ") {
@@ -161,11 +187,17 @@ pub fn parse_porcelain_v2_z(
                 dir,
                 file_name,
                 status: FileStatus::Untracked,
+                staged_status: None,
+                unstaged_status: Some(FileStatus::Untracked),
                 is_staged: false,
                 is_unstaged: false,
                 is_untracked: true,
                 additions: 0,
                 deletions: 0,
+                staged_additions: 0,
+                staged_deletions: 0,
+                head_additions: 0,
+                head_deletions: 0,
                 old_path: None,
             });
         }
@@ -189,6 +221,19 @@ fn push_tracked_entry(
     let is_staged = x != '.';
     let is_unstaged = y != '.';
 
+    let status_from_char = |ch: char| -> Option<FileStatus> {
+        match ch {
+            '.' => None,
+            'D' => Some(FileStatus::Deleted),
+            'R' => Some(FileStatus::Renamed),
+            'C' => Some(FileStatus::Copied),
+            'A' => Some(FileStatus::Added),
+            _ => Some(FileStatus::Modified),
+        }
+    };
+    let staged_status = status_from_char(x);
+    let unstaged_status = status_from_char(y);
+
     let status = match (x, y) {
         (_, 'D') | ('D', _) => FileStatus::Deleted,
         ('R', _) | (_, 'R') => FileStatus::Renamed,
@@ -204,11 +249,17 @@ fn push_tracked_entry(
         dir,
         file_name,
         status,
+        staged_status,
+        unstaged_status,
         is_staged,
         is_unstaged,
         is_untracked: false,
         additions: 0,
         deletions: 0,
+        staged_additions: 0,
+        staged_deletions: 0,
+        head_additions: 0,
+        head_deletions: 0,
         old_path,
     });
 }

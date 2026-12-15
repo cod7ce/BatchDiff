@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::model::ChangedFile;
+use crate::model::{ChangedFile, DiffScope, FileStatus};
 use crate::ui::app_view::SidebarRow;
 
 #[derive(Debug, Default)]
@@ -61,10 +61,45 @@ impl DirNode {
         }
     }
 
+    fn summary_status(&self, scope: DiffScope) -> FileStatus {
+        let mut has_add = false;
+        let mut has_del = false;
+        let mut has_other = false;
+
+        fn walk(
+            node: &DirNode,
+            scope: DiffScope,
+            has_add: &mut bool,
+            has_del: &mut bool,
+            has_other: &mut bool,
+        ) {
+            for f in &node.files {
+                match f.status_for_scope(scope) {
+                    FileStatus::Added | FileStatus::Untracked => *has_add = true,
+                    FileStatus::Deleted | FileStatus::Unmerged => *has_del = true,
+                    _ => *has_other = true,
+                }
+            }
+            for child in node.subdirs.values() {
+                walk(child, scope, has_add, has_del, has_other);
+            }
+        }
+
+        walk(self, scope, &mut has_add, &mut has_del, &mut has_other);
+        if has_add && !has_del && !has_other {
+            FileStatus::Added
+        } else if has_del && !has_add && !has_other {
+            FileStatus::Deleted
+        } else {
+            FileStatus::Modified
+        }
+    }
+
     fn emit_rows(
         &self,
         repo_name: &str,
         depth: usize,
+        scope: DiffScope,
         closed_dirs: &HashSet<(String, String)>,
         rows: &mut Vec<SidebarRow>,
         visible_files: &mut Vec<ChangedFile>,
@@ -73,6 +108,7 @@ impl DirNode {
             let dir_key = (repo_name.to_string(), child.full_path.clone());
             let collapsed = closed_dirs.contains(&dir_key);
             let file_count = child.total_files();
+            let dot_status = child.summary_status(scope);
 
             rows.push(SidebarRow::DirHeader {
                 repo_name: repo_name.to_string(),
@@ -80,11 +116,19 @@ impl DirNode {
                 full_path: child.full_path.clone(),
                 depth,
                 file_count,
+                dot_status,
                 collapsed,
             });
 
             if !collapsed {
-                child.emit_rows(repo_name, depth + 1, closed_dirs, rows, visible_files);
+                child.emit_rows(
+                    repo_name,
+                    depth + 1,
+                    scope,
+                    closed_dirs,
+                    rows,
+                    visible_files,
+                );
             }
         }
 
@@ -102,6 +146,7 @@ impl DirNode {
 pub fn emit_repo_tree_rows(
     repo_name: &str,
     files: &[ChangedFile],
+    scope: DiffScope,
     closed_dirs: &HashSet<(String, String)>,
     rows: &mut Vec<SidebarRow>,
     visible_files: &mut Vec<ChangedFile>,
@@ -118,7 +163,7 @@ pub fn emit_repo_tree_rows(
     }
     root.files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     root.compact_children();
-    root.emit_rows(repo_name, 0, closed_dirs, rows, visible_files);
+    root.emit_rows(repo_name, 0, scope, closed_dirs, rows, visible_files);
 }
 
 #[cfg(test)]
@@ -136,11 +181,17 @@ mod tests {
             dir,
             file_name,
             status: FileStatus::Modified,
+            staged_status: None,
+            unstaged_status: Some(FileStatus::Modified),
             is_staged: false,
             is_unstaged: true,
             is_untracked: false,
             additions: 1,
             deletions: 0,
+            staged_additions: 0,
+            staged_deletions: 0,
+            head_additions: 1,
+            head_deletions: 0,
             old_path: None,
         }
     }
@@ -158,7 +209,14 @@ mod tests {
         let mut rows = Vec::new();
         let mut vis = Vec::new();
         let closed = HashSet::new();
-        emit_repo_tree_rows("ones-project-api", &files, &closed, &mut rows, &mut vis);
+        emit_repo_tree_rows(
+            "ones-project-api",
+            &files,
+            DiffScope::Unstaged,
+            &closed,
+            &mut rows,
+            &mut vis,
+        );
         assert_eq!(vis.len(), 4);
 
         let dir_names: Vec<(&str, usize, usize)> = rows
@@ -188,7 +246,14 @@ mod tests {
         closed_app.insert(("ones-project-api".to_string(), "app".to_string()));
         rows.clear();
         vis.clear();
-        emit_repo_tree_rows("ones-project-api", &files, &closed_app, &mut rows, &mut vis);
+        emit_repo_tree_rows(
+            "ones-project-api",
+            &files,
+            DiffScope::Unstaged,
+            &closed_app,
+            &mut rows,
+            &mut vis,
+        );
         assert_eq!(vis.len(), 1);
         assert_eq!(vis[0].file_name, "i18n.json");
 
@@ -200,7 +265,14 @@ mod tests {
         ));
         rows.clear();
         vis.clear();
-        emit_repo_tree_rows("ones-project-api", &files, &closed_leaf, &mut rows, &mut vis);
+        emit_repo_tree_rows(
+            "ones-project-api",
+            &files,
+            DiffScope::Unstaged,
+            &closed_leaf,
+            &mut rows,
+            &mut vis,
+        );
         assert_eq!(vis.len(), 2);
         let names: Vec<&str> = vis.iter().map(|f| f.file_name.as_str()).collect();
         assert_eq!(names, vec!["runner.go", "i18n.json"]);

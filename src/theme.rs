@@ -60,7 +60,6 @@ pub struct ThemePalette {
 
     pub add_text: Hsla,
     pub del_text: Hsla,
-    pub mod_text: Hsla,
     pub untracked_text: Hsla,
     pub renamed_text: Hsla,
 
@@ -89,6 +88,16 @@ pub struct ThemePalette {
     pub minimap_viewport_border: Hsla,
     pub minimap_add: Hsla,
     pub minimap_del: Hsla,
+
+    pub tree_guide: Hsla,
+    pub tree_guide_active: Hsla,
+    pub tree_mod: Hsla,
+    pub tree_add: Hsla,
+    pub tree_del: Hsla,
+    pub tree_ren: Hsla,
+    pub tree_dir_dot_mod: Hsla,
+    pub tree_dir_dot_add: Hsla,
+    pub tree_dir_dot_del: Hsla,
 }
 
 impl ThemePalette {
@@ -262,7 +271,6 @@ impl ThemePalette {
 
                 add_text: rgba(0x4ac26bff).into(),
                 del_text: rgba(0xf47067ff).into(),
-                mod_text: rgba(0xe2b340ff).into(),
                 untracked_text: rgba(0x56d364ff).into(),
                 renamed_text: hex_rgba(link, 0xff),
 
@@ -327,6 +335,16 @@ impl ThemePalette {
                 minimap_viewport_border: rgba(0xffffff2a).into(),
                 minimap_add: rgba(0x3fb950ff).into(),
                 minimap_del: rgba(0xf47067ff).into(),
+
+                tree_guide: rgba(0xffffff17).into(),
+                tree_guide_active: rgba(0xffffff38).into(),
+                tree_mod: rgba(0x38bdf8ff).into(),
+                tree_add: rgba(0x2dd4bfff).into(),
+                tree_del: rgba(0xf87171ff).into(),
+                tree_ren: rgba(0xc084fcff).into(),
+                tree_dir_dot_mod: rgba(0x1f8ea8ff).into(),
+                tree_dir_dot_add: rgba(0x1e9e89ff).into(),
+                tree_dir_dot_del: rgba(0xd9534fff).into(),
             }
         } else {
             let editor = solid;
@@ -387,7 +405,6 @@ impl ThemePalette {
 
                 add_text: rgba(0x1a7f37ff).into(),
                 del_text: rgba(0xcf222eff).into(),
-                mod_text: rgba(0x9a6700ff).into(),
                 untracked_text: rgba(0x1a7f37ff).into(),
                 renamed_text: hex_rgba(link, 0xff),
 
@@ -416,6 +433,16 @@ impl ThemePalette {
                 minimap_viewport_border: rgba(0x00000024).into(),
                 minimap_add: rgba(0x2da44eff).into(),
                 minimap_del: rgba(0xcf222eff).into(),
+
+                tree_guide: rgba(0x0f172a1a).into(),
+                tree_guide_active: rgba(0x0f172a45).into(),
+                tree_mod: rgba(0x0284c7ff).into(),
+                tree_add: rgba(0x0d9488ff).into(),
+                tree_del: rgba(0xdc2626ff).into(),
+                tree_ren: rgba(0x9333eaff).into(),
+                tree_dir_dot_mod: rgba(0x0284c7ff).into(),
+                tree_dir_dot_add: rgba(0x0d9488ff).into(),
+                tree_dir_dot_del: rgba(0xdc2626ff).into(),
             }
         }
     }
@@ -478,7 +505,6 @@ impl Palette {
 
     pub fn add_text() -> Hsla { Self::current().add_text }
     pub fn del_text() -> Hsla { Self::current().del_text }
-    pub fn mod_text() -> Hsla { Self::current().mod_text }
     pub fn untracked_text() -> Hsla { Self::current().untracked_text }
     pub fn renamed_text() -> Hsla { Self::current().renamed_text }
 
@@ -507,6 +533,16 @@ impl Palette {
     pub fn minimap_viewport_border() -> Hsla { Self::current().minimap_viewport_border }
     pub fn minimap_add() -> Hsla { Self::current().minimap_add }
     pub fn minimap_del() -> Hsla { Self::current().minimap_del }
+
+    pub fn tree_guide() -> Hsla { Self::current().tree_guide }
+    pub fn tree_guide_active() -> Hsla { Self::current().tree_guide_active }
+    pub fn tree_mod() -> Hsla { Self::current().tree_mod }
+    pub fn tree_add() -> Hsla { Self::current().tree_add }
+    pub fn tree_del() -> Hsla { Self::current().tree_del }
+    pub fn tree_ren() -> Hsla { Self::current().tree_ren }
+    pub fn tree_dir_dot_mod() -> Hsla { Self::current().tree_dir_dot_mod }
+    pub fn tree_dir_dot_add() -> Hsla { Self::current().tree_dir_dot_add }
+    pub fn tree_dir_dot_del() -> Hsla { Self::current().tree_dir_dot_del }
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
-    canvas, div, fill, point, px, size, svg, uniform_list,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div,
+    fill, point, px, size, svg, uniform_list,
 };
 
 use crate::locale::{is_zh, t};
@@ -57,7 +57,7 @@ impl BatchDiffWorkspace {
         let row_height = (self.font_size * 1.65).round().max(18.0);
         let scope_tag = match self.diff_scope {
             DiffScope::Unstaged => t("Unstaged"),
-            DiffScope::Untracked => t("Untracked"),
+            DiffScope::Staged => t("Staged"),
             DiffScope::All => t("HEAD → Working Tree"),
         };
 
@@ -203,6 +203,12 @@ impl BatchDiffWorkspace {
         };
 
         let key_for_rev = file.key.clone();
+        let file_for_stage = file.clone();
+        let file_for_unstage = file.clone();
+        let (add_cnt, del_cnt) = file.stats_for_scope(self.diff_scope);
+        let show_stage = self.diff_scope != DiffScope::Staged && file.can_stage();
+        let show_unstage =
+            matches!(self.diff_scope, DiffScope::Staged | DiffScope::All) && file.can_unstage();
 
         div()
             .h(px(34.0))
@@ -273,12 +279,12 @@ impl BatchDiffWorkspace {
                             .child(
                                 div()
                                     .text_color(Palette::add_text())
-                                    .child(format!("+{}", file.additions)),
+                                    .child(format!("+{add_cnt}")),
                             )
                             .child(
                                 div()
                                     .text_color(Palette::del_text())
-                                    .child(format!("-{}", file.deletions)),
+                                    .child(format!("-{del_cnt}")),
                             ),
                     ),
             )
@@ -345,6 +351,56 @@ impl BatchDiffWorkspace {
                             )
                             .child(t("Open")),
                     )
+                    // Stage / Unstage current file button(s)
+                    .when(show_stage, |el| {
+                        el.child(
+                            div()
+                                .id("btn-stage-file")
+                                .h(px(23.0))
+                                .px(px(8.0))
+                                .rounded(px(5.0))
+                                .bg(Palette::add_row_bg())
+                                .border_1()
+                                .border_color(Palette::reviewed_dot_border())
+                                .hover(|s| s.bg(Palette::reviewed_dot_bg()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(Palette::add_text())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.stage_file_item(file_for_stage.clone(), cx);
+                                }))
+                                .child("+")
+                                .child(t("Stage")),
+                        )
+                    })
+                    .when(show_unstage, |el| {
+                        el.child(
+                            div()
+                                .id("btn-unstage-file")
+                                .h(px(23.0))
+                                .px(px(8.0))
+                                .rounded(px(5.0))
+                                .bg(Palette::control_bg())
+                                .border_1()
+                                .border_color(Palette::border_strong())
+                                .hover(|s| s.bg(Palette::control_hover()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(px(10.5))
+                                .text_color(Palette::text_secondary())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.unstage_file_item(file_for_unstage.clone(), cx);
+                                }))
+                                .child("−")
+                                .child(t("Unstage")),
+                        )
+                    })
                     // Reviewed toggle button
                     .child(
                         div()
@@ -589,7 +645,11 @@ impl BatchDiffWorkspace {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(t("Working Tree"))
+                                .child(if self.diff_scope == DiffScope::Staged {
+                                    t("Staged (Index)")
+                                } else {
+                                    t("Working Tree")
+                                })
                                 .children(horiz_pill),
                         )
                         .child(
@@ -629,7 +689,13 @@ impl BatchDiffWorkspace {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(if is_zh() {
+                        .child(if self.diff_scope == DiffScope::Staged {
+                            if is_zh() {
+                                format!("HEAD ({branch}) → 暂存区")
+                            } else {
+                                format!("HEAD ({branch}) → Staged")
+                            }
+                        } else if is_zh() {
                             format!("HEAD ({branch}) → 工作区")
                         } else {
                             format!("HEAD ({branch}) → Working Tree")
@@ -657,6 +723,46 @@ impl BatchDiffWorkspace {
         }
     }
 
+    pub fn scroll_diff_from_minimap_y(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
+        let Some(diff) = self.current_diff.as_ref() else {
+            return;
+        };
+        let total_rows = match self.diff_mode {
+            DiffMode::Split => diff.split_rows.len(),
+            DiffMode::Unified => diff.unified_rows.len(),
+        };
+        if total_rows == 0 {
+            return;
+        }
+        let bounds = self.minimap_bounds.get();
+        let viewport_h: f32 = bounds.size.height.into();
+        if viewport_h <= 1.0 {
+            return;
+        }
+        let fallback_row_h = (self.font_size * 1.65).round().max(18.0);
+        let measured_content_h = self
+            .diff_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .map(|s| f32::from(s.contents.height));
+        let geom = MinimapGeometry::new(viewport_h, total_rows, measured_content_h, fallback_row_h);
+        if !geom.is_scrollable() {
+            return;
+        }
+        let oy: f32 = bounds.origin.y.into();
+        let local_y = f32::from(mouse_y) - oy;
+        let target_scroll_y = geom.scroll_y_for_local_y(local_y);
+        {
+            let mut state = self.diff_scroll.0.borrow_mut();
+            state.deferred_scroll_to_item = None;
+            state
+                .base_handle
+                .set_offset(point(px(0.0), px(-target_scroll_y)));
+        }
+        cx.notify();
+    }
+
     fn render_minimap(
         &self,
         diff: &Arc<RenderedFileDiff>,
@@ -664,17 +770,12 @@ impl BatchDiffWorkspace {
         row_height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let marks: Vec<MinimapMark> = match self.diff_mode {
-            DiffMode::Split => diff.split_marks.clone(),
-            DiffMode::Unified => diff.unified_marks.clone(),
-        };
-        let marks_paint = Arc::new(marks);
-        let scroll_y: f32 = {
-            let off = self.diff_scroll.0.borrow().base_handle.offset();
-            let y: f32 = off.y.into();
-            (-y).max(0.0)
-        };
-        let total_content_h = (total_rows as f32 * row_height).max(1.0);
+        let mark_runs = Arc::new(merge_mark_runs(match self.diff_mode {
+            DiffMode::Split => &diff.split_marks,
+            DiffMode::Unified => &diff.unified_marks,
+        }));
+        let diff_scroll_paint = self.diff_scroll.clone();
+        let bounds_cell = self.minimap_bounds.clone();
 
         div()
             .id("diff-minimap")
@@ -687,22 +788,17 @@ impl BatchDiffWorkspace {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    let win_h: f32 = window.viewport_size().height.into();
-                    let top_offset = 38.0 + 36.0 + 25.0;
-                    let usable_h = (win_h - top_offset - 24.0).max(1.0);
-                    let y: f32 = ev.position.y.into();
-                    let frac = ((y - top_offset) / usable_h).clamp(0.0, 1.0);
-                    let target_row =
-                        ((frac * total_rows as f32) as usize).min(total_rows.saturating_sub(1));
-                    this.diff_scroll
-                        .scroll_to_item(target_row, ScrollStrategy::Center);
-                    cx.notify();
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.dragging_minimap = true;
+                    this.scroll_diff_from_minimap_y(ev.position.y, cx);
                 }),
             )
             .child(
                 canvas(
-                    move |bounds, _, _| bounds,
+                    move |bounds, _, _| {
+                        bounds_cell.set(bounds);
+                        bounds
+                    },
                     move |bounds: Bounds<Pixels>, _, window, _| {
                         if total_rows == 0 {
                             return;
@@ -711,41 +807,59 @@ impl BatchDiffWorkspace {
                         let width_f: f32 = bounds.size.width.into();
                         let ox: f32 = bounds.origin.x.into();
                         let oy: f32 = bounds.origin.y.into();
+                        if height_f <= 0.0 || width_f <= 0.0 {
+                            return;
+                        }
 
-                        // Paint viewport indicator rectangle
-                        let vp_top_frac = (scroll_y / total_content_h).clamp(0.0, 1.0);
-                        let vp_h_frac = (height_f / total_content_h).clamp(0.06, 1.0);
-                        let vp_y = oy + vp_top_frac * height_f;
-                        let vp_h = (vp_h_frac * height_f).min(height_f - (vp_y - oy)).max(14.0);
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(ox), px(vp_y)), size(px(width_f), px(vp_h))),
-                            Palette::minimap_viewport(),
-                        ));
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(ox), px(vp_y)), size(px(width_f), px(1.0))),
-                            Palette::minimap_viewport_border(),
-                        ));
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(ox), px(vp_y + vp_h - 1.0)),
-                                size(px(width_f), px(1.0)),
-                            ),
-                            Palette::minimap_viewport_border(),
-                        ));
+                        // Read live scroll state and measured content height at paint time so the
+                        // overview ruler stays synchronized with the diff list on every frame.
+                        let (scroll_y, measured_content_h) = {
+                            let state = diff_scroll_paint.0.borrow();
+                            let off_y: f32 = state.base_handle.offset().y.into();
+                            let content_h = state
+                                .last_item_size
+                                .map(|s| f32::from(s.contents.height));
+                            ((-off_y).max(0.0), content_h)
+                        };
 
-                        for mark in marks_paint.iter() {
-                            let frac = mark.row_index as f32 / total_rows as f32;
-                            let y = oy + frac * height_f;
-                            let h = (height_f / total_rows as f32).clamp(2.5, 6.0);
-                            let color = match mark.kind {
+                        let geom =
+                            MinimapGeometry::new(height_f, total_rows, measured_content_h, row_height);
+
+                        // Paint viewport indicator rectangle only when content overflows the viewport.
+                        if let Some((vp_rel_y, vp_h)) = geom.viewport_thumb(scroll_y) {
+                            let vp_y = oy + vp_rel_y;
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(ox), px(vp_y)), size(px(width_f), px(vp_h))),
+                                Palette::minimap_viewport(),
+                            ));
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(ox), px(vp_y)), size(px(width_f), px(1.0))),
+                                Palette::minimap_viewport_border(),
+                            ));
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(px(ox), px(vp_y + vp_h - 1.0)),
+                                    size(px(width_f), px(1.0)),
+                                ),
+                                Palette::minimap_viewport_border(),
+                            ));
+                        }
+
+                        let mark_w = (width_f - 4.0).max(4.0);
+                        for &(start_row, end_row, kind) in mark_runs.iter() {
+                            let color = match kind {
                                 LineKind::Added => Palette::minimap_add(),
                                 LineKind::Deleted => Palette::minimap_del(),
                                 LineKind::Context => continue,
                             };
+                            let (rel_y, h) = geom.run_rect(start_row, end_row);
+                            if h <= 0.0 {
+                                continue;
+                            }
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    point(px(ox + 2.0), px(y)),
-                                    size(px((width_f - 4.0).max(4.0)), px(h)),
+                                    point(px(ox + 2.0), px(oy + rel_y)),
+                                    size(px(mark_w), px(h)),
                                 ),
                                 color,
                             ));
@@ -1104,4 +1218,160 @@ fn render_hunk_header(
                 .child(expand_label),
         )
         .into_any_element()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MinimapGeometry {
+    viewport_h: f32,
+    row_h: f32,
+    total_content_h: f32,
+    scale_h: f32,
+    max_scroll: f32,
+}
+
+impl MinimapGeometry {
+    fn new(
+        viewport_h: f32,
+        total_rows: usize,
+        measured_content_h: Option<f32>,
+        fallback_row_h: f32,
+    ) -> Self {
+        let viewport_h = viewport_h.max(1.0);
+        let fallback_row_h = fallback_row_h.max(1.0);
+        let total_content_h = measured_content_h
+            .filter(|&h| h > 0.0)
+            .unwrap_or_else(|| total_rows as f32 * fallback_row_h)
+            .max(0.0);
+        let row_h = if total_rows > 0 {
+            (total_content_h / total_rows as f32).max(1.0)
+        } else {
+            fallback_row_h
+        };
+        let scale_h = total_content_h.max(viewport_h).max(1.0);
+        let max_scroll = (total_content_h - viewport_h).max(0.0);
+        Self {
+            viewport_h,
+            row_h,
+            total_content_h,
+            scale_h,
+            max_scroll,
+        }
+    }
+
+    fn is_scrollable(&self) -> bool {
+        self.max_scroll > 0.5
+    }
+
+    fn viewport_thumb(&self, scroll_y: f32) -> Option<(f32, f32)> {
+        if !self.is_scrollable() {
+            return None;
+        }
+        let vp_h = ((self.viewport_h / self.total_content_h) * self.viewport_h)
+            .clamp(18.0, self.viewport_h);
+        let scroll_ratio = (scroll_y / self.max_scroll).clamp(0.0, 1.0);
+        let vp_y = scroll_ratio * (self.viewport_h - vp_h);
+        Some((vp_y, vp_h))
+    }
+
+    fn run_rect(&self, start_row: usize, end_row: usize) -> (f32, f32) {
+        let top = (start_row as f32 * self.row_h / self.scale_h) * self.viewport_h;
+        let bottom = ((end_row + 1) as f32 * self.row_h / self.scale_h) * self.viewport_h;
+        let y = top.clamp(0.0, self.viewport_h);
+        let h = (bottom - top)
+            .max(2.5)
+            .min((self.viewport_h - y).max(0.0));
+        (y, h)
+    }
+
+    fn scroll_y_for_local_y(&self, local_y: f32) -> f32 {
+        if !self.is_scrollable() {
+            return 0.0;
+        }
+        let local_y = local_y.clamp(0.0, self.viewport_h);
+        let target_content_y = (local_y / self.viewport_h) * self.scale_h;
+        (target_content_y - self.viewport_h * 0.5).clamp(0.0, self.max_scroll)
+    }
+}
+
+fn merge_mark_runs(marks: &[MinimapMark]) -> Vec<(usize, usize, LineKind)> {
+    let mut runs: Vec<(usize, usize, LineKind)> = Vec::new();
+    for mark in marks {
+        if mark.kind == LineKind::Context {
+            continue;
+        }
+        if let Some(last) = runs.last_mut()
+            && last.2 == mark.kind
+            && mark.row_index == last.1 + 1
+        {
+            last.1 = mark.row_index;
+        } else {
+            runs.push((mark.row_index, mark.row_index, mark.kind));
+        }
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_file_aligns_marks_pixel_for_pixel_with_rows() {
+        // 25 rows * 20px = 500px content inside an 800px viewport (fits without scrolling).
+        let geom = MinimapGeometry::new(800.0, 25, Some(500.0), 20.0);
+        assert!(!geom.is_scrollable());
+        assert_eq!(geom.viewport_thumb(0.0), None);
+
+        // Row 4 aligns exactly to y=80, height=20.
+        let (y, h) = geom.run_rect(4, 4);
+        assert!((y - 80.0).abs() < 0.01);
+        assert!((h - 20.0).abs() < 0.01);
+
+        // Rows 16..=22 align exactly to y=320, height=140 (does not stretch to bottom 800px).
+        let (y, h) = geom.run_rect(16, 22);
+        assert!((y - 320.0).abs() < 0.01);
+        assert!((h - 140.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrollable_file_maps_marks_and_viewport_thumb_proportionally() {
+        // 200 rows * 20px = 4000px content inside an 800px viewport.
+        let geom = MinimapGeometry::new(800.0, 200, Some(4000.0), 20.0);
+        assert!(geom.is_scrollable());
+
+        // Top scroll: thumb starts at 0, height = 800/4000 * 800 = 160px.
+        let (vp_y, vp_h) = geom.viewport_thumb(0.0).unwrap();
+        assert!((vp_y - 0.0).abs() < 0.01);
+        assert!((vp_h - 160.0).abs() < 0.01);
+
+        // Bottom scroll: thumb bottom reaches 800px.
+        let (vp_y, vp_h) = geom.viewport_thumb(3200.0).unwrap();
+        assert!((vp_y + vp_h - 800.0).abs() < 0.01);
+
+        // Row 100 (midpoint) maps to y = 400px.
+        let (y, _) = geom.run_rect(100, 100);
+        assert!((y - 400.0).abs() < 0.01);
+
+        // Clicking midpoint (y=400) centers viewport at content y=2000 -> scroll_y=1600.
+        assert!((geom.scroll_y_for_local_y(400.0) - 1600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn merge_mark_runs_combines_adjacent_same_kind_rows() {
+        let marks = vec![
+            MinimapMark { row_index: 4, kind: LineKind::Added },
+            MinimapMark { row_index: 12, kind: LineKind::Deleted },
+            MinimapMark { row_index: 13, kind: LineKind::Deleted },
+            MinimapMark { row_index: 14, kind: LineKind::Added },
+            MinimapMark { row_index: 15, kind: LineKind::Added },
+        ];
+        assert_eq!(
+            merge_mark_runs(&marks),
+            vec![
+                (4, 4, LineKind::Added),
+                (12, 13, LineKind::Deleted),
+                (14, 15, LineKind::Added),
+            ]
+        );
+    }
 }
