@@ -84,6 +84,8 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Next Hunk" => "下一个变更块",
         "Previous Hunk" => "上一个变更块",
         "Toggle Reviewed" => "标记 / 取消已审阅",
+        "Stage File" => "暂存当前文件",
+        "Unstage File" => "取消暂存当前文件",
         "Increase Font Size" => "增大字号",
         "Decrease Font Size" => "减小字号",
         "Reset Font Size" => "重置字号",
@@ -104,6 +106,26 @@ fn chinese(english: &str) -> Option<&'static str> {
         // Appearance & Display Mode (MonoTerm terminology)
         "Preferences" => "偏好设置",
         "Appearance" => "外观",
+        "External Editor" => "外部编辑器",
+        "System Default" => "系统默认",
+        "Custom Editor" => "自定义编辑器",
+        "Installed" => "已安装",
+        "Not detected" => "未检测到",
+        "Active editor" => "当前编辑器",
+        "Used when right-clicking a repo folder or opening a diff file (⌘O)." => {
+            "用于右键打开项目仓库目录，以及在 Diff 视图中打开文件 (⌘O)。"
+        }
+        "Custom Editor Command or App" => "自定义编辑器命令或应用名",
+        "Accepts a macOS app name (e.g. Cursor), .app path, or CLI command (e.g. code, zed, goland)." => {
+            "支持填写 macOS 应用名（如 Cursor）、.app 路径，或命令行工具（如 code、zed、goland）。"
+        }
+        "e.g. Cursor, code, /Applications/MyEditor.app" => {
+            "例如 Cursor、code、/Applications/MyEditor.app"
+        }
+        "Fetch Remote (git fetch)" => "拉取远端状态 (Fetch)",
+        "Fetching remote…" => "正在拉取远端…",
+        "Reveal in Finder" => "在 Finder 中显示",
+        "Configure External Editor…" => "配置外部编辑器…",
         "Auto-Match" => "自动匹配",
         "Auto-Match Rules" => "自动匹配规则",
         "Define worktree scan structure with path variables" => {
@@ -225,6 +247,7 @@ fn chinese(english: &str) -> Option<&'static str> {
         "J/K Files" => "J/K 切文件",
         "[/] Hunks" => "[/] 切变更块",
         "R Reviewed" => "R 标已审阅",
+        "A/U Stage/Unstage" => "A/U 暂存/取消",
         "S Split/Unified" => "S 分栏/单栏",
         "⌘K Filter" => "⌘K 筛选",
 

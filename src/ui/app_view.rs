@@ -16,7 +16,6 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode};
 use gpui_component::tooltip::Tooltip;
-use rayon::prelude::*;
 
 use crate::git::diff::load_file_diff;
 use crate::git::discovery::{
@@ -24,11 +23,12 @@ use crate::git::discovery::{
     parse_exclude_list, preview_rule_matches, refresh_batch, shorten_home,
 };
 use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
-use crate::git::status::fetch_repo;
+use crate::git::status::{fetch_repo, inspect_repo};
 use crate::locale::{self, Language, is_zh, t};
 use crate::model::{
-    BatchOrigin, BranchRemoteInfo, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey,
-    FileStatus, RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
+    BatchOrigin, BranchRemoteInfo, ChangedFile, CustomGroup, DiffMode, DiffScope, ExternalEditor,
+    FileKey, FileStatus, RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec,
+    WorktreeBatch,
 };
 use crate::state::AppStateStore;
 use crate::syntax::build_rendered_diff;
@@ -37,7 +37,8 @@ use crate::ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CopyAiReview, ExpandContext, FocusFilter,
     FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextTab, OpenInEditor,
     OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, RefreshBatch, ScrollHorizReset,
-    ScrollLeft, ScrollRight, ToggleNotesPanel, ToggleReviewed, ToggleSidebar, ToggleSplitMode,
+    ScrollLeft, ScrollRight, StageSelectedFile, ToggleNotesPanel, ToggleReviewed, ToggleSidebar,
+    ToggleSplitMode, UnstageSelectedFile,
 };
 use crate::updates::Updater;
 use crate::watcher::BatchWatcher;
@@ -52,6 +53,7 @@ pub enum LauncherTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesTab {
     Appearance,
+    ExternalEditor,
     AutoMatch,
     Updates,
 }
@@ -98,7 +100,7 @@ pub struct BatchDiffWorkspace {
     pub active_tab_idx: usize,
     pub active_batch_idx: Option<usize>,
     pub is_scanning: bool,
-    pub is_fetching: bool,
+    pub fetching_repos: HashSet<PathBuf>,
 
     // View controls & filters
     pub diff_scope: DiffScope,
@@ -118,6 +120,7 @@ pub struct BatchDiffWorkspace {
     pub launcher_tab: LauncherTab,
     pub launcher_query: String,
     pub tab_context_menu: Option<(usize, Point<Pixels>)>,
+    pub repo_context_menu: Option<(String, PathBuf, Point<Pixels>)>,
     pub show_preferences: bool,
     pub preferences_tab: PreferencesTab,
     pub theme_mode: ThemeMode,
@@ -166,6 +169,7 @@ pub struct BatchDiffWorkspace {
     pub rule_template_input: Entity<InputState>,
     pub rule_exclude_input: Entity<InputState>,
     pub rule_prefix_input: Entity<InputState>,
+    pub custom_editor_input: Entity<InputState>,
     pub editing_rule_id: Option<String>,
     pub rule_preview: RulePreviewResult,
     pub rule_hit_counts: HashMap<String, (usize, usize)>,
@@ -177,7 +181,7 @@ pub struct BatchDiffWorkspace {
     pub last_focus_refresh: Instant,
     pub toast_message: Option<(String, Instant)>,
     pub _scan_task: Option<Task<()>>,
-    pub _fetch_task: Option<Task<()>>,
+    pub _fetch_tasks: HashMap<PathBuf, Task<()>>,
     pub _dir_scan_task: Option<Task<()>>,
     pub _diff_task: Option<Task<()>>,
     pub _watch_task: Option<Task<()>>,
@@ -231,6 +235,15 @@ impl BatchDiffWorkspace {
             cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. main, archive, temp*")));
         let rule_prefix_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. Work ·")));
+        let initial_custom_editor = store.custom_editor_command.clone();
+        let custom_editor_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder(t("e.g. Cursor, code, /Applications/MyEditor.app"));
+            if !initial_custom_editor.is_empty() {
+                state.set_value(initial_custom_editor, window, cx);
+            }
+            state
+        });
 
         let sub_filter = cx.subscribe_in(
             &filter_input,
@@ -307,6 +320,17 @@ impl BatchDiffWorkspace {
                 }
             },
         );
+        let sub_custom_editor = cx.subscribe_in(
+            &custom_editor_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.store.custom_editor_command = state.read(cx).value().to_string();
+                    this.store.save();
+                    cx.notify();
+                }
+            },
+        );
 
         let initial_open_tabs = store.open_tabs.clone();
         let initial_active_tab = store.active_tab_idx;
@@ -332,7 +356,7 @@ impl BatchDiffWorkspace {
             if !window.is_window_active() {
                 return;
             }
-            if this.is_scanning || this.is_fetching {
+            if this.is_scanning || !this.fetching_repos.is_empty() {
                 return;
             }
             if this.last_focus_refresh.elapsed() < Duration::from_millis(800) {
@@ -354,7 +378,7 @@ impl BatchDiffWorkspace {
             active_tab_idx: initial_active_tab,
             active_batch_idx: None,
             is_scanning: true,
-            is_fetching: false,
+            fetching_repos: HashSet::new(),
             diff_scope: store.diff_scope,
             diff_mode: store.diff_mode,
             dirty_only: store.dirty_only,
@@ -370,6 +394,7 @@ impl BatchDiffWorkspace {
             launcher_tab: LauncherTab::AutoMatch,
             launcher_query: String::new(),
             tab_context_menu: None,
+            repo_context_menu: None,
             show_preferences: false,
             preferences_tab: PreferencesTab::Appearance,
             theme_mode: initial_theme_mode,
@@ -410,6 +435,7 @@ impl BatchDiffWorkspace {
             rule_template_input,
             rule_exclude_input,
             rule_prefix_input,
+            custom_editor_input,
             editing_rule_id: None,
             rule_preview: RulePreviewResult::default(),
             rule_hit_counts: HashMap::new(),
@@ -421,6 +447,7 @@ impl BatchDiffWorkspace {
                 sub_rule_tpl,
                 sub_rule_excl,
                 sub_rule_prefix,
+                sub_custom_editor,
                 sub_updater,
                 sub_activation,
             ],
@@ -429,7 +456,7 @@ impl BatchDiffWorkspace {
             last_focus_refresh: Instant::now(),
             toast_message: None,
             _scan_task: None,
-            _fetch_task: None,
+            _fetch_tasks: HashMap::new(),
             _dir_scan_task: None,
             _diff_task: None,
             _watch_task: None,
@@ -909,72 +936,126 @@ impl BatchDiffWorkspace {
         self._scan_task = Some(task);
     }
 
-    /// Concurrently `git fetch --no-tags --quiet` all repos in the active batch (read-only),
-    /// then refresh remote ahead/behind counts without modifying working trees.
-    pub fn trigger_fetch_active_batch(&mut self, cx: &mut Context<Self>) {
-        if self.is_fetching {
+    pub fn set_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.external_editor = editor;
+        self.store.save();
+        if editor == ExternalEditor::Custom {
+            self.custom_editor_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window);
+        }
+        cx.notify();
+    }
+
+    pub fn open_external_editor_preferences(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.repo_context_menu = None;
+        self.tab_context_menu = None;
+        self.show_launcher = false;
+        self.show_preferences = true;
+        self.preferences_tab = PreferencesTab::ExternalEditor;
+        let saved = self.store.custom_editor_command.clone();
+        self.custom_editor_input.update(cx, |input, cx| {
+            if input.value().as_str() != saved {
+                input.set_value(saved, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Run read-only `git fetch --no-tags --quiet` for a single repository and refresh its status.
+    pub fn trigger_fetch_repo(
+        &mut self,
+        repo_name: String,
+        repo_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fetching_repos.contains(&repo_path) {
             return;
         }
-        let Some(idx) = self.active_batch_idx else {
-            return;
-        };
-        let Some(batch_snapshot) = self.batches.get(idx).cloned() else {
-            return;
-        };
-        self.is_fetching = true;
+        let worktree_name = self
+            .active_batch()
+            .and_then(|b| {
+                b.repos
+                    .iter()
+                    .find(|r| r.path == repo_path)
+                    .map(|r| r.worktree_name.clone())
+            })
+            .unwrap_or_else(|| repo_name.clone());
+
+        self.fetching_repos.insert(repo_path.clone());
         cx.notify();
+
+        let path_key = repo_path.clone();
+        let name_for_bg = repo_name.clone();
+        let path_for_bg = repo_path.clone();
 
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let failures: Vec<(String, String)> = batch_snapshot
-                        .repos
-                        .par_iter()
-                        .filter_map(|r| {
-                            fetch_repo(&r.path)
-                                .err()
-                                .map(|err| (r.repo_name.clone(), err))
-                        })
-                        .collect();
-                    let refreshed = refresh_batch(&batch_snapshot);
-                    (failures, refreshed)
+                    let fetch_res = fetch_repo(&path_for_bg);
+                    let updated_repo = inspect_repo(name_for_bg, worktree_name, path_for_bg);
+                    (fetch_res, updated_repo)
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.is_fetching = false;
-                let (failures, refreshed) = outcome;
-                if let Some(slot) = this.batches.get_mut(idx) {
-                    *slot = refreshed;
+                this.fetching_repos.remove(&path_key);
+                this._fetch_tasks.remove(&path_key);
+                let (fetch_res, updated_repo) = outcome;
+
+                for batch in &mut this.batches {
+                    if let Some(slot) = batch.repos.iter_mut().find(|r| r.path == path_key) {
+                        *slot = updated_repo.clone();
+                    }
                 }
-                this.diff_cache.clear();
+                this.diff_cache
+                    .retain(|(k, _, _), _| k.repo_name != repo_name);
                 let prev_key = this.selected_key.clone();
                 this.rebuild_sidebar_rows(cx);
 
                 if let Some(key) = prev_key
                     && this.visible_files.iter().any(|f| f.key == key)
                 {
-                    this.load_selected_diff(cx);
+                    if key.repo_name == repo_name {
+                        this.load_selected_diff(cx);
+                    }
                 } else if let Some(first) = this.visible_files.first().cloned() {
                     this.select_file(first.key, false, cx);
                 }
 
-                if failures.is_empty() {
-                    this.set_toast(t("Fetched remote status for all repos"), cx);
-                } else {
-                    let n = failures.len();
-                    let msg = if is_zh() {
-                        format!("远程拉取完成（{n} 个仓库失败）")
-                    } else {
-                        format!("Fetch finished ({n} repo(s) failed)")
-                    };
-                    this.set_toast(msg, cx);
+                match fetch_res {
+                    Ok(()) => {
+                        let msg = if is_zh() {
+                            format!("已拉取 {repo_name} 远端状态")
+                        } else {
+                            format!("Fetched remote status for {repo_name}")
+                        };
+                        this.set_toast(msg, cx);
+                    }
+                    Err(err) => {
+                        let msg = if is_zh() {
+                            format!("{repo_name} 拉取失败：{err}")
+                        } else {
+                            format!("Fetch failed for {repo_name}: {err}")
+                        };
+                        this.set_toast(msg, cx);
+                    }
                 }
             });
         });
 
-        self._fetch_task = Some(task);
+        self._fetch_tasks.insert(repo_path, task);
     }
 
     fn start_watcher_poll_loop(&mut self, cx: &mut Context<Self>) {
@@ -1448,20 +1529,77 @@ impl BatchDiffWorkspace {
         self.set_toast(label, cx);
     }
 
+    fn launch_in_configured_editor(
+        &mut self,
+        target: PathBuf,
+        display_label: String,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.store.external_editor;
+        let custom_cmd = self.store.custom_editor_command.clone();
+        let editor_label = editor.display_name(&custom_cmd, is_zh());
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { editor.open_path(&custom_cmd, &target) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    let msg = if is_zh() {
+                        format!("已在 {editor_label} 中打开 {display_label}")
+                    } else {
+                        format!("Opened {display_label} in {editor_label}")
+                    };
+                    this.set_toast(msg, cx);
+                }
+                Err(err) => {
+                    let msg = if is_zh() {
+                        format!("无法在 {editor_label} 中打开：{err}")
+                    } else {
+                        format!("Failed to open in {editor_label}: {err}")
+                    };
+                    this.set_toast(msg, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_repo_in_editor(
+        &mut self,
+        repo_name: String,
+        repo_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_in_configured_editor(repo_path, repo_name, cx);
+    }
+
+    pub fn reveal_repo_in_finder(&mut self, repo_path: PathBuf, cx: &mut Context<Self>) {
+        let _ = Command::new("open").arg(&repo_path).spawn();
+        let label = repo_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("folder")
+            .to_string();
+        self.set_toast(
+            if is_zh() {
+                format!("已在 Finder 中打开 {label}")
+            } else {
+                format!("Revealed {label} in Finder")
+            },
+            cx,
+        );
+    }
+
     pub fn open_selected_in_editor(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.selected_file() else {
             return;
         };
         let full = file.repo_path.join(&file.key.rel_path);
-        let _ = Command::new("open").arg(&full).spawn();
-        self.set_toast(
-            if is_zh() {
-                format!("已打开 {}", file.file_name)
-            } else {
-                format!("Opened {}", file.file_name)
-            },
-            cx,
-        );
+        let name = file.file_name.clone();
+        self.launch_in_configured_editor(full, name, cx);
     }
 
     pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
@@ -1602,6 +1740,32 @@ impl BatchDiffWorkspace {
     fn on_toggle_reviewed(&mut self, _: &ToggleReviewed, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.selected_key.clone() {
             self.toggle_reviewed_for(key, cx);
+        }
+    }
+
+    fn on_stage_selected_file(
+        &mut self,
+        _: &StageSelectedFile,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(file) = self.selected_file().cloned() {
+            if self.diff_scope != DiffScope::Staged && file.can_stage() {
+                self.stage_file_item(file, cx);
+            }
+        }
+    }
+
+    fn on_unstage_selected_file(
+        &mut self,
+        _: &UnstageSelectedFile,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(file) = self.selected_file().cloned() {
+            if matches!(self.diff_scope, DiffScope::Staged | DiffScope::All) && file.can_unstage() {
+                self.unstage_file_item(file, cx);
+            }
         }
     }
 
@@ -1991,11 +2155,13 @@ impl BatchDiffWorkspace {
             || self.show_notes_panel
             || self.show_preferences
             || self.tab_context_menu.is_some()
+            || self.repo_context_menu.is_some()
         {
             self.show_launcher = false;
             self.show_notes_panel = false;
             self.show_preferences = false;
             self.tab_context_menu = None;
+            self.repo_context_menu = None;
         }
         self.focus.focus(window);
         cx.notify();
@@ -2159,6 +2325,7 @@ impl BatchDiffWorkspace {
                                 MouseButton::Right,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
+                                    this.repo_context_menu = None;
                                     this.tab_context_menu = Some((tab_ix, ev.position));
                                     cx.notify();
                                 }),
@@ -2874,6 +3041,255 @@ impl BatchDiffWorkspace {
             )
     }
 
+    fn render_repo_context_menu(
+        &self,
+        repo_name: String,
+        repo_path: PathBuf,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_fetching = self.fetching_repos.contains(&repo_path);
+        let editor_label = self
+            .store
+            .external_editor
+            .display_name(&self.store.custom_editor_command, is_zh());
+        let open_editor_label = if is_zh() {
+            if self.store.external_editor == ExternalEditor::System {
+                "在外部编辑器中打开".to_string()
+            } else {
+                format!("在 {editor_label} 中打开")
+            }
+        } else if self.store.external_editor == ExternalEditor::System {
+            "Open in External Editor".to_string()
+        } else {
+            format!("Open in {editor_label}")
+        };
+
+        let menu_width = px(216.0);
+        let est_height = px(158.0);
+        let win_w = window.bounds().size.width;
+        let win_h = window.bounds().size.height;
+        let left = pos
+            .x
+            .min((win_w - menu_width - px(8.0)).max(px(8.0)))
+            .max(px(8.0));
+        let top = pos
+            .y
+            .min((win_h - est_height - px(8.0)).max(px(32.0)))
+            .max(px(32.0));
+
+        let rn_fetch = repo_name.clone();
+        let rp_fetch = repo_path.clone();
+        let rn_open = repo_name.clone();
+        let rp_open = repo_path.clone();
+        let rp_finder = repo_path.clone();
+
+        div()
+            .id("repo-context-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.repo_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.repo_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("repo-context-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(menu_width)
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Repo name caption
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_dim())
+                            .truncate()
+                            .child(repo_name),
+                    )
+                    // 1. Fetch remote status (single repo)
+                    .child(
+                        div()
+                            .id("ctx-repo-fetch")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(if is_fetching {
+                                Palette::text_muted()
+                            } else {
+                                Palette::text_primary()
+                            })
+                            .hover(|s| {
+                                if is_fetching {
+                                    s
+                                } else {
+                                    s.bg(Palette::row_hover())
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.repo_context_menu = None;
+                                if !is_fetching {
+                                    this.trigger_fetch_repo(
+                                        rn_fetch.clone(),
+                                        rp_fetch.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/refresh.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(if is_fetching {
+                                        Palette::accent_text()
+                                    } else {
+                                        Palette::text_muted()
+                                    }),
+                            )
+                            .child(if is_fetching {
+                                t("Fetching remote…")
+                            } else {
+                                t("Fetch Remote (git fetch)")
+                            }),
+                    )
+                    // 2. Open repo folder in configured external editor
+                    .child(
+                        div()
+                            .id("ctx-repo-open-editor")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_primary())
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.repo_context_menu = None;
+                                this.open_repo_in_editor(rn_open.clone(), rp_open.clone(), cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/external.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(div().min_w_0().truncate().child(open_editor_label)),
+                    )
+                    // 3. Reveal repo folder in Finder
+                    .child(
+                        div()
+                            .id("ctx-repo-reveal-finder")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.repo_context_menu = None;
+                                this.reveal_repo_in_finder(rp_finder.clone(), cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(t("Reveal in Finder")),
+                    )
+                    // Separator
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .my(px(2.0))
+                            .mx(px(6.0))
+                            .bg(Palette::border_subtle()),
+                    )
+                    // 4. Configure external editor
+                    .child(
+                        div()
+                            .id("ctx-repo-config-editor")
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(11.5))
+                            .text_color(Palette::text_muted())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_external_editor_preferences(window, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .size(px(11.5))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_dim()),
+                            )
+                            .child(t("Configure External Editor…")),
+                    ),
+            )
+    }
+
     fn render_statusbar(&self) -> impl IntoElement {
         let source = self
             .active_batch()
@@ -2940,6 +3356,7 @@ impl BatchDiffWorkspace {
                     .child(t("J/K Files"))
                     .child(t("[/] Hunks"))
                     .child(t("R Reviewed"))
+                    .child(t("A/U Stage/Unstage"))
                     .child(t("S Split/Unified"))
                     .child(t("⌘K Filter")),
             )
@@ -2990,6 +3407,8 @@ impl Render for BatchDiffWorkspace {
             .on_action(cx.listener(Self::on_next_hunk))
             .on_action(cx.listener(Self::on_prev_hunk))
             .on_action(cx.listener(Self::on_toggle_reviewed))
+            .on_action(cx.listener(Self::on_stage_selected_file))
+            .on_action(cx.listener(Self::on_unstage_selected_file))
             .on_action(cx.listener(Self::on_toggle_split))
             .on_action(cx.listener(Self::on_expand_context))
             .on_action(cx.listener(Self::on_toggle_notes))
@@ -3100,6 +3519,13 @@ impl Render for BatchDiffWorkspace {
             .when_some(self.tab_context_menu, |el, (tab_ix, pos)| {
                 el.child(self.render_tab_context_menu(tab_ix, pos, window, cx))
             })
+            // Right-click Context Menu for Repositories
+            .when_some(
+                self.repo_context_menu.clone(),
+                |el, (repo_name, repo_path, pos)| {
+                    el.child(self.render_repo_context_menu(repo_name, repo_path, pos, window, cx))
+                },
+            )
     }
 }
 

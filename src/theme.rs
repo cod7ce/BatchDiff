@@ -80,7 +80,6 @@ pub struct ThemePalette {
 
     pub reviewed_bg: Hsla,
     pub reviewed_border: Hsla,
-    pub reviewed_dot_bg: Hsla,
     pub reviewed_dot_border: Hsla,
 
     pub minimap_bg: Hsla,
@@ -335,7 +334,6 @@ impl ThemePalette {
                 } else {
                     rgba(0x3fb95080).into()
                 },
-                reviewed_dot_bg: rgba(0x238636ff).into(),
                 reviewed_dot_border: rgba(0x3fb950ff).into(),
 
                 minimap_bg: if glass {
@@ -449,7 +447,6 @@ impl ThemePalette {
 
                 reviewed_bg: rgba(0x2da44e24).into(),
                 reviewed_border: rgba(0x1a7f3766).into(),
-                reviewed_dot_bg: rgba(0x1a7f37ff).into(),
                 reviewed_dot_border: rgba(0x1a7f37ff).into(),
 
                 minimap_bg: hex_rgba(statusbar, 0xff),
@@ -561,7 +558,6 @@ impl Palette {
 
     pub fn reviewed_bg() -> Hsla { Self::current().reviewed_bg }
     pub fn reviewed_border() -> Hsla { Self::current().reviewed_border }
-    pub fn reviewed_dot_bg() -> Hsla { Self::current().reviewed_dot_bg }
     pub fn reviewed_dot_border() -> Hsla { Self::current().reviewed_dot_border }
 
     pub fn minimap_bg() -> Hsla { Self::current().minimap_bg }

@@ -27,8 +27,8 @@ use ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CloseWindow, CopyAiReview, ExpandContext,
     FocusFilter, FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextTab,
     OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, Quit,
-    RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, ToggleNotesPanel, ToggleReviewed,
-    ToggleSidebar, ToggleSplitMode,
+    RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, StageSelectedFile, ToggleNotesPanel,
+    ToggleReviewed, ToggleSidebar, ToggleSplitMode, UnstageSelectedFile,
 };
 
 const APP_NAME: &str = "BatchDiff · ONES";
@@ -71,6 +71,9 @@ impl AssetSource for Assets {
             )))),
             "icons/external.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/external.svg"
+            )))),
+            "icons/folder.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/folder.svg"
             )))),
             "icons/notes.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/notes.svg"
@@ -295,6 +298,8 @@ pub fn apply_app_menus(lang: locale::Language, cx: &mut App) {
                 MenuItem::action(m("Next Hunk"), NextHunk),
                 MenuItem::action(m("Previous Hunk"), PrevHunk),
                 MenuItem::action(m("Toggle Reviewed"), ToggleReviewed),
+                MenuItem::action(m("Stage File"), StageSelectedFile),
+                MenuItem::action(m("Unstage File"), UnstageSelectedFile),
                 MenuItem::separator(),
                 MenuItem::action(m("Increase Font Size"), FontSizeUp),
                 MenuItem::action(m("Decrease Font Size"), FontSizeDown),
@@ -325,6 +330,8 @@ fn workspace_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("]", NextHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("[", PrevHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("r", ToggleReviewed, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("a", StageSelectedFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("u", UnstageSelectedFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("s", ToggleSplitMode, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("e", ExpandContext, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("cmd-shift-n", ToggleNotesPanel, None),
@@ -422,6 +429,8 @@ mod tests {
             "]",
             "[",
             "r",
+            "a",
+            "u",
             "s",
             "e",
             "h",

@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::input::Input;
 
 use crate::locale::{Language, is_zh, t};
+use crate::model::ExternalEditor;
 use crate::theme::Palette;
 use crate::ui::app_view::{BatchDiffWorkspace, PreferencesTab};
 use crate::updates::{FEED_URL, RELEASES_URL, UpdateState, VERSION};
@@ -88,6 +89,12 @@ impl BatchDiffWorkspace {
                                 cx,
                             ))
                             .child(self.render_pref_nav_item(
+                                PreferencesTab::ExternalEditor,
+                                "editor",
+                                t("External Editor"),
+                                cx,
+                            ))
+                            .child(self.render_pref_nav_item(
                                 PreferencesTab::AutoMatch,
                                 "auto-match",
                                 t("Auto-Match"),
@@ -126,6 +133,9 @@ impl BatchDiffWorkspace {
                                             .text_color(Palette::text_primary())
                                             .child(match active_tab {
                                                 PreferencesTab::Appearance => t("Appearance"),
+                                                PreferencesTab::ExternalEditor => {
+                                                    t("External Editor")
+                                                }
                                                 PreferencesTab::AutoMatch => t("Auto-Match Rules"),
                                                 PreferencesTab::Updates => t("Updates"),
                                             }),
@@ -165,6 +175,9 @@ impl BatchDiffWorkspace {
                                     .child(match active_tab {
                                         PreferencesTab::Appearance => {
                                             self.render_appearance_tab(is_dark, cx).into_any_element()
+                                        }
+                                        PreferencesTab::ExternalEditor => {
+                                            self.render_external_editor_tab(cx).into_any_element()
                                         }
                                         PreferencesTab::AutoMatch => {
                                             self.render_auto_match_tab(is_dark, cx).into_any_element()
@@ -235,6 +248,255 @@ impl BatchDiffWorkspace {
                     })
                     .child(title),
             )
+    }
+
+    fn render_external_editor_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.store.external_editor;
+        let current_label = current.display_name(&self.store.custom_editor_command, is_zh());
+
+        // Sort editors: System Default first, then installed presets, then remaining presets, Custom last.
+        let mut editors: Vec<(ExternalEditor, bool)> = ExternalEditor::ALL
+            .iter()
+            .copied()
+            .map(|ed| (ed, ed.is_installed()))
+            .collect();
+        editors.sort_by_key(|(ed, installed)| match ed {
+            ExternalEditor::System => 0u8,
+            ExternalEditor::Custom => 3u8,
+            _ if *installed => 1u8,
+            _ => 2u8,
+        });
+
+        let rows: Vec<Vec<(ExternalEditor, bool)>> =
+            editors.chunks(3).map(|c| c.to_vec()).collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            // Summary header card
+            .child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(9.0))
+                    .bg(Palette::sidebar_bg())
+                    .border_1()
+                    .border_color(Palette::border())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_primary())
+                                    .child(t("External Editor")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(Palette::text_muted())
+                                    .child(t(
+                                        "Used when right-clicking a repo folder or opening a diff file (⌘O).",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(Palette::control_bg())
+                            .border_1()
+                            .border_color(Palette::border_strong())
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(Palette::text_primary())
+                            .child(format!("{}: {}", t("Active editor"), current_label)),
+                    ),
+            )
+            // 3-column selectable grid of editors
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(rows.into_iter().map(|chunk| {
+                        let missing = 3usize.saturating_sub(chunk.len());
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .children(chunk.into_iter().map(|(ed, installed)| {
+                                let selected = ed == current;
+                                let is_preset = !matches!(
+                                    ed,
+                                    ExternalEditor::System | ExternalEditor::Custom
+                                );
+                                let title = match ed {
+                                    ExternalEditor::System => t("System Default"),
+                                    ExternalEditor::Custom => t("Custom Editor"),
+                                    _ => ed.label(),
+                                };
+                                let subtitle = if !is_preset {
+                                    if ed == ExternalEditor::System {
+                                        if is_zh() {
+                                            "macOS open"
+                                        } else {
+                                            "macOS open"
+                                        }
+                                    } else if is_zh() {
+                                        "命令 / .app"
+                                    } else {
+                                        "CLI / .app"
+                                    }
+                                } else if installed {
+                                    t("Installed")
+                                } else {
+                                    t("Not detected")
+                                };
+
+                                div()
+                                    .id(SharedString::from(format!("pref-editor-{}", ed.id())))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(11.0))
+                                    .py(px(9.0))
+                                    .rounded(px(8.0))
+                                    .cursor_pointer()
+                                    .bg(if selected {
+                                        Palette::seg_active_bg()
+                                    } else {
+                                        Palette::sidebar_bg()
+                                    })
+                                    .border_1()
+                                    .border_color(if selected {
+                                        Palette::seg_active_border()
+                                    } else {
+                                        Palette::border()
+                                    })
+                                    .hover(|s| {
+                                        if selected {
+                                            s
+                                        } else {
+                                            s.bg(Palette::row_hover())
+                                                .border_color(Palette::border_strong())
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_external_editor(ed, window, cx);
+                                    }))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(if selected {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if selected {
+                                                        Palette::seg_active_text()
+                                                    } else if !installed {
+                                                        Palette::text_muted()
+                                                    } else {
+                                                        Palette::text_primary()
+                                                    })
+                                                    .child(title),
+                                            )
+                                            .when(is_preset && installed, |el| {
+                                                el.child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(px(3.0))
+                                                        .flex_shrink_0()
+                                                        .bg(Palette::add_text()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(if selected {
+                                                Palette::seg_active_text()
+                                            } else if is_preset && installed {
+                                                Palette::text_secondary()
+                                            } else {
+                                                Palette::text_dim()
+                                            })
+                                            .child(subtitle),
+                                    )
+                            }))
+                            .children((0..missing).map(|_| div().flex_1().min_w_0()))
+                    })),
+            )
+            // Custom command input card (highlighted when Custom is selected)
+            .when(current == ExternalEditor::Custom, |el| {
+                el.child(
+                    div()
+                        .p(px(14.0))
+                        .rounded(px(9.0))
+                        .bg(Palette::sidebar_bg())
+                        .border_1()
+                        .border_color(Palette::border_strong())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(Palette::text_primary())
+                                .child(t("Custom Editor Command or App")),
+                        )
+                        .child(
+                            div()
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(6.5))
+                                .bg(Palette::input_bg())
+                                .border_1()
+                                .border_color(Palette::border_strong())
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Input::new(&self.custom_editor_input)
+                                        .appearance(false)
+                                        .px_0()
+                                        .py_0()
+                                        .h_full()
+                                        .text_size(px(12.0))
+                                        .w_full(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(Palette::text_muted())
+                                .child(t(
+                                    "Accepts a macOS app name (e.g. Cursor), .app path, or CLI command (e.g. code, zed, goland).",
+                                )),
+                        ),
+                )
+            })
     }
 
     fn render_appearance_tab(&self, is_dark: bool, cx: &mut Context<Self>) -> impl IntoElement {

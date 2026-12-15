@@ -70,11 +70,6 @@ impl BatchDiffWorkspace {
             self.horiz_offset = horiz_geom.max_offset;
         }
         let show_hscroll = row_count > 0 && horiz_geom.is_scrollable();
-        let scope_tag = match self.diff_scope {
-            DiffScope::Unstaged => t("Unstaged"),
-            DiffScope::Staged => t("Staged"),
-            DiffScope::All => t("HEAD → Working Tree"),
-        };
 
         let hunk_total = diff_arc
             .as_ref()
@@ -96,7 +91,7 @@ impl BatchDiffWorkspace {
             .child(self.render_file_header(selected.as_ref(), file_idx, file_total, is_reviewed, cx))
             // Column Subbar (HEAD vs Working Tree + Hunk Stepper)
             .when(selected.is_some(), |el| {
-                el.child(self.render_diff_subbar(&branch_name, scope_tag, hunk_total, cx))
+                el.child(self.render_diff_subbar(&branch_name, hunk_total, cx))
             })
             // Diff Body + Minimap
             .child(
@@ -278,12 +273,12 @@ impl BatchDiffWorkspace {
                             .px(px(6.5))
                             .py(px(1.5))
                             .rounded(px(4.5))
-                            .bg(Palette::accent_soft_bg())
+                            .bg(Palette::control_bg())
                             .border_1()
-                            .border_color(Palette::accent_soft_border())
+                            .border_color(Palette::border())
                             .text_size(px(10.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(Palette::accent_text())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(Palette::text_secondary())
                             .flex_shrink_0()
                             .child(file.key.repo_name.clone()),
                     )
@@ -405,22 +400,30 @@ impl BatchDiffWorkspace {
                                 .h(px(23.0))
                                 .px(px(8.0))
                                 .rounded(px(5.0))
-                                .bg(Palette::add_row_bg())
+                                .bg(Palette::control_bg())
                                 .border_1()
-                                .border_color(Palette::reviewed_dot_border())
-                                .hover(|s| s.bg(Palette::reviewed_dot_bg()))
+                                .border_color(Palette::border_strong())
+                                .hover(|s| s.bg(Palette::control_hover()))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(px(5.0))
                                 .text_size(px(10.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(Palette::add_text())
+                                .text_color(Palette::text_secondary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.stage_file_item(file_for_stage.clone(), cx);
                                 }))
-                                .child("+")
-                                .child(t("Stage")),
+                                .child(format!("+ {}", t("Stage")))
+                                .child(
+                                    div()
+                                        .px(px(3.5))
+                                        .rounded(px(3.0))
+                                        .bg(Palette::pill_track_bg())
+                                        .font_family("Menlo")
+                                        .text_size(px(9.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("A"),
+                                ),
                         )
                     })
                     .when(show_unstage, |el| {
@@ -437,14 +440,23 @@ impl BatchDiffWorkspace {
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(px(5.0))
                                 .text_size(px(10.5))
                                 .text_color(Palette::text_secondary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.unstage_file_item(file_for_unstage.clone(), cx);
                                 }))
-                                .child("−")
-                                .child(t("Unstage")),
+                                .child(format!("− {}", t("Unstage")))
+                                .child(
+                                    div()
+                                        .px(px(3.5))
+                                        .rounded(px(3.0))
+                                        .bg(Palette::pill_track_bg())
+                                        .font_family("Menlo")
+                                        .text_size(px(9.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("U"),
+                                ),
                         )
                     })
                     // Reviewed toggle button
@@ -563,7 +575,6 @@ impl BatchDiffWorkspace {
     fn render_diff_subbar(
         &self,
         branch: &str,
-        scope_tag: &'static str,
         hunk_total: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -698,24 +709,7 @@ impl BatchDiffWorkspace {
                                 })
                                 .children(horiz_pill),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .children(hunk_widget)
-                                .child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(0.5))
-                                        .rounded(px(3.5))
-                                        .bg(Palette::add_row_bg())
-                                        .font_family("Menlo")
-                                        .text_size(px(9.5))
-                                        .text_color(Palette::untracked_text())
-                                        .child(scope_tag),
-                                ),
-                        ),
+                        .children(hunk_widget),
                 ),
             DiffMode::Unified => div()
                 .h(px(25.0))
@@ -748,24 +742,7 @@ impl BatchDiffWorkspace {
                         })
                         .children(horiz_pill),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .children(hunk_widget)
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(0.5))
-                                .rounded(px(3.5))
-                                .bg(Palette::add_row_bg())
-                                .font_family("Menlo")
-                                .text_size(px(9.5))
-                                .text_color(Palette::untracked_text())
-                                .child(format!("{} · {scope_tag}", t("Unified"))),
-                        ),
-                ),
+                .children(hunk_widget),
         }
     }
 

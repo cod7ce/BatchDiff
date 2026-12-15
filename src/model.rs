@@ -401,3 +401,246 @@ pub struct ReviewComment {
     pub line_no: Option<usize>,
     pub body: String,
 }
+
+/// Configurable external editor used for opening files (`⌘O`) and repository folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalEditor {
+    #[default]
+    System,
+    Cursor,
+    VsCode,
+    Zed,
+    GoLand,
+    IntelliJ,
+    WebStorm,
+    PyCharm,
+    RustRover,
+    Windsurf,
+    Trae,
+    Antigravity,
+    SublimeText,
+    Xcode,
+    Custom,
+}
+
+impl ExternalEditor {
+    pub const ALL: &'static [ExternalEditor] = &[
+        ExternalEditor::System,
+        ExternalEditor::Cursor,
+        ExternalEditor::VsCode,
+        ExternalEditor::Zed,
+        ExternalEditor::GoLand,
+        ExternalEditor::IntelliJ,
+        ExternalEditor::WebStorm,
+        ExternalEditor::PyCharm,
+        ExternalEditor::RustRover,
+        ExternalEditor::Windsurf,
+        ExternalEditor::Trae,
+        ExternalEditor::Antigravity,
+        ExternalEditor::SublimeText,
+        ExternalEditor::Xcode,
+        ExternalEditor::Custom,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ExternalEditor::System => "system",
+            ExternalEditor::Cursor => "cursor",
+            ExternalEditor::VsCode => "vscode",
+            ExternalEditor::Zed => "zed",
+            ExternalEditor::GoLand => "goland",
+            ExternalEditor::IntelliJ => "intellij",
+            ExternalEditor::WebStorm => "webstorm",
+            ExternalEditor::PyCharm => "pycharm",
+            ExternalEditor::RustRover => "rustrover",
+            ExternalEditor::Windsurf => "windsurf",
+            ExternalEditor::Trae => "trae",
+            ExternalEditor::Antigravity => "antigravity",
+            ExternalEditor::SublimeText => "sublime",
+            ExternalEditor::Xcode => "xcode",
+            ExternalEditor::Custom => "custom",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExternalEditor::System => "System Default",
+            ExternalEditor::Cursor => "Cursor",
+            ExternalEditor::VsCode => "VS Code",
+            ExternalEditor::Zed => "Zed",
+            ExternalEditor::GoLand => "GoLand",
+            ExternalEditor::IntelliJ => "IntelliJ IDEA",
+            ExternalEditor::WebStorm => "WebStorm",
+            ExternalEditor::PyCharm => "PyCharm",
+            ExternalEditor::RustRover => "RustRover",
+            ExternalEditor::Windsurf => "Windsurf",
+            ExternalEditor::Trae => "Trae",
+            ExternalEditor::Antigravity => "Antigravity",
+            ExternalEditor::SublimeText => "Sublime Text",
+            ExternalEditor::Xcode => "Xcode",
+            ExternalEditor::Custom => "Custom",
+        }
+    }
+
+    pub fn app_names(self) -> &'static [&'static str] {
+        match self {
+            ExternalEditor::Cursor => &["Cursor"],
+            ExternalEditor::VsCode => &["Visual Studio Code", "Visual Studio Code - Insiders"],
+            ExternalEditor::Zed => &["Zed", "Zed Preview"],
+            ExternalEditor::GoLand => &["GoLand"],
+            ExternalEditor::IntelliJ => {
+                &["IntelliJ IDEA", "IntelliJ IDEA CE", "IntelliJ IDEA Ultimate"]
+            }
+            ExternalEditor::WebStorm => &["WebStorm"],
+            ExternalEditor::PyCharm => &["PyCharm", "PyCharm CE", "PyCharm Professional"],
+            ExternalEditor::RustRover => &["RustRover"],
+            ExternalEditor::Windsurf => &["Windsurf"],
+            ExternalEditor::Trae => &["Trae"],
+            ExternalEditor::Antigravity => &["Antigravity"],
+            ExternalEditor::SublimeText => &["Sublime Text"],
+            ExternalEditor::Xcode => &["Xcode"],
+            ExternalEditor::System | ExternalEditor::Custom => &[],
+        }
+    }
+
+    pub fn detected_app_name(self) -> Option<&'static str> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        for name in self.app_names() {
+            let bundle = format!("{name}.app");
+            if PathBuf::from("/Applications").join(&bundle).exists() {
+                return Some(name);
+            }
+            if let Some(ref h) = home {
+                if h.join("Applications").join(&bundle).exists()
+                    || h.join("Applications")
+                        .join("JetBrains Toolbox")
+                        .join(&bundle)
+                        .exists()
+                {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn is_installed(self) -> bool {
+        match self {
+            ExternalEditor::System | ExternalEditor::Custom => true,
+            _ => self.detected_app_name().is_some(),
+        }
+    }
+
+    pub fn display_name(self, custom_cmd: &str, zh: bool) -> String {
+        match self {
+            ExternalEditor::System => {
+                if zh {
+                    "系统默认".to_string()
+                } else {
+                    "System Default".to_string()
+                }
+            }
+            ExternalEditor::Custom => {
+                let trimmed = custom_cmd.trim();
+                if trimmed.is_empty() {
+                    if zh {
+                        "自定义编辑器".to_string()
+                    } else {
+                        "Custom Editor".to_string()
+                    }
+                } else {
+                    trimmed.to_string()
+                }
+            }
+            _ => self.label().to_string(),
+        }
+    }
+
+    pub fn open_path(self, custom_cmd: &str, target: &std::path::Path) -> Result<(), String> {
+        use std::process::Command;
+
+        match self {
+            ExternalEditor::System => run_open_cmd(&["open"], None, target),
+            ExternalEditor::Custom => {
+                let trimmed = custom_cmd.trim();
+                if trimmed.is_empty() {
+                    return run_open_cmd(&["open"], None, target);
+                }
+                if trimmed.ends_with(".app") {
+                    return run_open_cmd(&["open"], Some(trimmed), target);
+                }
+                if let Some(exe) = resolve_executable(trimmed) {
+                    Command::new(exe)
+                        .arg(target)
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| format!("failed to launch `{trimmed}`: {e}"))
+                } else {
+                    run_open_cmd(&["open"], Some(trimmed), target)
+                }
+            }
+            _ => {
+                let app = self
+                    .detected_app_name()
+                    .or_else(|| self.app_names().first().copied())
+                    .unwrap_or(self.label());
+                run_open_cmd(&["open"], Some(app), target)
+            }
+        }
+    }
+}
+
+fn resolve_executable(cmd: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(cmd);
+    if cmd.contains('/') {
+        return direct.is_file().then_some(direct);
+    }
+    let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let p = PathBuf::from(extra);
+        if !search_dirs.contains(&p) {
+            search_dirs.push(p);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let local_bin = home.join(".local/bin");
+        if !search_dirs.contains(&local_bin) {
+            search_dirs.push(local_bin);
+        }
+    }
+    for dir in search_dirs {
+        let candidate = dir.join(cmd);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn run_open_cmd(
+    base: &[&str],
+    app: Option<&str>,
+    target: &std::path::Path,
+) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(base[0]);
+    if let Some(app_name) = app {
+        cmd.arg("-a").arg(app_name);
+    }
+    cmd.arg(target);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to launch editor: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err("editor exited with non-zero status".to_string())
+        } else {
+            Err(stderr)
+        }
+    }
+}

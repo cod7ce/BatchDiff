@@ -1,7 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba, svg, uniform_list,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba, svg,
+    uniform_list,
 };
 use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
@@ -319,54 +320,6 @@ impl BatchDiffWorkspace {
                                     )
                                     .child(
                                         div()
-                                            .id("btn-fetch-remote")
-                                            .h(px(20.0))
-                                            .px(px(5.5))
-                                            .rounded(px(5.0))
-                                            .bg(Palette::control_bg())
-                                            .border_1()
-                                            .border_color(Palette::border())
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.5))
-                                            .text_size(px(9.5))
-                                            .text_color(if self.is_fetching {
-                                                Palette::accent_text()
-                                            } else {
-                                                Palette::text_muted()
-                                            })
-                                            .hover(|s| {
-                                                s.bg(Palette::control_hover())
-                                                    .text_color(Palette::text_primary())
-                                            })
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(t(
-                                                    "Fetch remote branches (git fetch)",
-                                                ))
-                                                .build(window, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.trigger_fetch_active_batch(cx);
-                                            }))
-                                            .child(
-                                                svg()
-                                                    .path("icons/refresh.svg")
-                                                    .size(px(10.0))
-                                                    .text_color(if self.is_fetching {
-                                                        Palette::accent_text()
-                                                    } else {
-                                                        Palette::text_muted()
-                                                    }),
-                                            )
-                                            .child(if self.is_fetching {
-                                                t("Fetching…")
-                                            } else {
-                                                t("Fetch")
-                                            }),
-                                    )
-                                    .child(
-                                        div()
                                             .id("btn-collapse-all")
                                             .w(px(20.0))
                                             .h(px(20.0))
@@ -632,10 +585,17 @@ impl BatchDiffWorkspace {
                                                     has_error,
                                                 } => {
                                                     let rn = repo_name.clone();
+                                                    let rn_ctx = repo_name.clone();
+                                                    let rp_ctx = repo_path.clone();
                                                     let rn_stage = repo_name.clone();
                                                     let rp_stage = repo_path.clone();
-                                                    let remote_badge =
-                                                        render_remote_badge(ix, branch, remote);
+                                                    let is_repo_fetching =
+                                                        this.fetching_repos.contains(repo_path);
+                                                    let remote_badge = if is_repo_fetching {
+                                                        None
+                                                    } else {
+                                                        render_remote_badge(ix, branch, remote)
+                                                    };
                                                     let row_group = SharedString::from(format!(
                                                         "repo-row-{ix}"
                                                     ));
@@ -677,9 +637,26 @@ impl BatchDiffWorkspace {
                                                         .gap(px(4.0))
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
+                                                                this.repo_context_menu = None;
                                                                 this.toggle_repo_collapse(&rn, cx);
                                                             },
                                                         ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Right,
+                                                            cx.listener(move |this,
+                                                                              ev: &MouseDownEvent,
+                                                                              _,
+                                                                              cx| {
+                                                                cx.stop_propagation();
+                                                                this.tab_context_menu = None;
+                                                                this.repo_context_menu = Some((
+                                                                    rn_ctx.clone(),
+                                                                    rp_ctx.clone(),
+                                                                    ev.position,
+                                                                ));
+                                                                cx.notify();
+                                                            }),
+                                                        )
                                                         .child(render_chevron(*collapsed))
                                                         .child(
                                                             div()
@@ -815,6 +792,23 @@ impl BatchDiffWorkspace {
                                                                 )
                                                             },
                                                         )
+                                                        .when(is_repo_fetching, |el| {
+                                                            el.child(
+                                                                div()
+                                                                    .px(px(4.5))
+                                                                    .py(px(0.5))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(Palette::control_bg())
+                                                                    .border_1()
+                                                                    .border_color(Palette::border())
+                                                                    .text_size(px(9.5))
+                                                                    .text_color(
+                                                                        Palette::accent_text(),
+                                                                    )
+                                                                    .flex_shrink_0()
+                                                                    .child(t("Fetching…")),
+                                                            )
+                                                        })
                                                         .when_some(remote_badge, |el, badge| {
                                                             el.child(badge)
                                                         })

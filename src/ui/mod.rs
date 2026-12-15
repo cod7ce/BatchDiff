@@ -27,6 +27,8 @@ actions!(
         NextHunk,
         PrevHunk,
         ToggleReviewed,
+        StageSelectedFile,
+        UnstageSelectedFile,
         ToggleSplitMode,
         ExpandContext,
         ToggleNotesPanel,

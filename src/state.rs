@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::locale::Language;
 use crate::model::{
-    AutoMatchRule, CustomGroup, DiffMode, DiffScope, FileKey, ReviewComment, TabSpec,
-    default_auto_match_rules,
+    AutoMatchRule, CustomGroup, DiffMode, DiffScope, ExternalEditor, FileKey, ReviewComment,
+    TabSpec, default_auto_match_rules,
 };
 use crate::workspace_theme::{ThemeMode, WorkspaceTheme};
 
@@ -41,6 +41,10 @@ pub struct AppStateStore {
     pub glass: bool,
     #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub external_editor: ExternalEditor,
+    #[serde(default)]
+    pub custom_editor_command: String,
 }
 
 impl Default for AppStateStore {
@@ -61,6 +65,8 @@ impl Default for AppStateStore {
             workspace_theme: WorkspaceTheme::Default,
             glass: true,
             language: Language::Chinese,
+            external_editor: ExternalEditor::default(),
+            custom_editor_command: String::new(),
         }
     }
 }
