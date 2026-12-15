@@ -1,0 +1,2477 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, UniformListScrollHandle, Window, WindowAppearance, div, px, svg,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode};
+
+use crate::git::diff::load_file_diff;
+use crate::git::discovery::{
+    build_custom_batch, build_group_batch, default_worktrees_root, discover_batches_in_root,
+    refresh_batch,
+};
+use crate::locale::{self, Language, is_zh, t};
+use crate::model::{
+    BatchOrigin, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey, RenderedFileDiff,
+    ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
+};
+use crate::state::AppStateStore;
+use crate::syntax::build_rendered_diff;
+use crate::theme::{Palette, ThemePalette};
+use crate::ui::{
+    CheckForUpdates, CloseActiveTab, CloseOverlay, CopyAiReview, ExpandContext, FocusFilter,
+    FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextTab, OpenInEditor,
+    OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, RefreshBatch, ScrollHorizReset,
+    ScrollLeft, ScrollRight, ToggleNotesPanel, ToggleReviewed, ToggleSidebar, ToggleSplitMode,
+};
+use crate::updates::Updater;
+use crate::watcher::BatchWatcher;
+use crate::workspace_theme::{ThemeMode, WorkspaceTheme};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherTab {
+    AutoMatch,
+    CustomGroup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreferencesTab {
+    Appearance,
+    Updates,
+}
+
+/// Flattened item inside the virtualized multi-repo sidebar tree.
+#[derive(Debug, Clone)]
+pub enum SidebarRow {
+    RepoHeader {
+        repo_name: String,
+        branch: String,
+        file_count: usize,
+        collapsed: bool,
+        is_clean: bool,
+        has_error: bool,
+    },
+    DirHeader {
+        repo_name: String,
+        display_name: String,
+        full_path: String,
+        depth: usize,
+        file_count: usize,
+        collapsed: bool,
+    },
+    FileItem {
+        file: ChangedFile,
+        depth: usize,
+    },
+}
+
+pub struct BatchDiffWorkspace {
+    pub focus: FocusHandle,
+    pub cli_batch_hint: Option<String>,
+    pub cli_paths: Vec<PathBuf>,
+
+    // Discovered batches (auto-iterations + loaded custom groups) & open tabs
+    pub batches: Vec<WorktreeBatch>,
+    pub open_tabs: Vec<TabSpec>,
+    pub active_tab_idx: usize,
+    pub active_batch_idx: Option<usize>,
+    pub is_scanning: bool,
+
+    // View controls & filters
+    pub diff_scope: DiffScope,
+    pub diff_mode: DiffMode,
+    pub dirty_only: bool,
+    pub unreviewed_only: bool,
+    pub sidebar_collapsed: bool,
+    pub sidebar_width: f32,
+    pub dragging_sidebar: bool,
+    pub font_size: f32,
+    pub filter_query: String,
+    pub closed_repos: HashSet<String>,
+    pub closed_dirs: HashSet<(String, String)>,
+
+    // Popovers / panels & Launcher / Preferences state
+    pub show_launcher: bool,
+    pub launcher_tab: LauncherTab,
+    pub launcher_query: String,
+    pub tab_context_menu: Option<(usize, Point<Pixels>)>,
+    pub show_preferences: bool,
+    pub preferences_tab: PreferencesTab,
+    pub theme_mode: ThemeMode,
+    pub workspace_theme: WorkspaceTheme,
+    pub glass: bool,
+    pub language: Language,
+    pub last_rendered_dark: bool,
+    pub last_applied_glass: bool,
+    pub updater: Entity<Updater>,
+    pub show_notes_panel: bool,
+    pub editing_group_id: Option<String>,
+    pub draft_selected_paths: Vec<PathBuf>,
+    pub scanned_candidates: Vec<ScannedRepoCandidate>,
+    pub is_scanning_dir: bool,
+
+    // Flattened visible files & sidebar rows
+    pub total_matching_files: usize,
+    pub visible_files: Vec<ChangedFile>,
+    pub sidebar_rows: Vec<SidebarRow>,
+    pub selected_key: Option<FileKey>,
+
+    // Active file diff & cache
+    pub current_diff: Option<Arc<RenderedFileDiff>>,
+    pub diff_loading: bool,
+    pub context_lines: usize,
+    pub diff_cache: HashMap<(FileKey, DiffScope, usize), Arc<RenderedFileDiff>>,
+    pub active_hunk_cursor: usize,
+    pub selected_line_no: Option<usize>,
+    pub horiz_offset: f32,
+
+    // Scroll handles
+    pub sidebar_scroll: UniformListScrollHandle,
+    pub diff_scroll: UniformListScrollHandle,
+
+    // Inputs & subscriptions
+    pub filter_input: Entity<InputState>,
+    pub note_input: Entity<InputState>,
+    pub launcher_search_input: Entity<InputState>,
+    pub group_name_input: Entity<InputState>,
+    pub group_dir_input: Entity<InputState>,
+    pub _subscriptions: Vec<Subscription>,
+
+    // Persistence, watcher, toast & async tasks
+    pub store: AppStateStore,
+    pub watcher: Option<BatchWatcher>,
+    pub toast_message: Option<(String, Instant)>,
+    pub _scan_task: Option<Task<()>>,
+    pub _dir_scan_task: Option<Task<()>>,
+    pub _diff_task: Option<Task<()>>,
+    pub _watch_task: Option<Task<()>>,
+}
+
+impl Focusable for BatchDiffWorkspace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl BatchDiffWorkspace {
+    pub fn new(
+        cli_batch_hint: Option<String>,
+        cli_paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let store = AppStateStore::load();
+        let initial_language = store.language;
+        locale::set_language(initial_language);
+        let focus = cx.focus_handle();
+
+        let filter_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Filter repo or file…"))
+                .clean_on_escape()
+        });
+        let note_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Add review note for AI (e.g. missing nil check)…"))
+        });
+        let launcher_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Search iteration name or repo…"))
+                .clean_on_escape()
+        });
+        let group_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("e.g. ONES Core Backend / P5056 Deliverables"))
+        });
+        let group_dir_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("~/Workspace or any folder path…"))
+        });
+
+        let sub_filter = cx.subscribe_in(
+            &filter_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    this.filter_query = state.read(cx).value().to_string();
+                    this.rebuild_sidebar_rows(cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.focus.focus(_window);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+
+        let sub_note = cx.subscribe_in(
+            &note_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_review_note(window, cx);
+                }
+            },
+        );
+
+        let sub_launcher_search = cx.subscribe_in(
+            &launcher_search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.launcher_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+
+        let sub_group_dir = cx.subscribe_in(
+            &group_dir_input,
+            window,
+            |this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.scan_group_dir_input(cx);
+                }
+            },
+        );
+
+        let initial_open_tabs = store.open_tabs.clone();
+        let initial_active_tab = store.active_tab_idx;
+        let initial_theme_mode = store.theme_mode;
+        let initial_workspace_theme = store.workspace_theme;
+        let initial_glass_pref = store.glass;
+        let system_is_dark = !matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let initial_palette = ThemePalette::from_appearance(
+            initial_theme_mode,
+            initial_workspace_theme,
+            system_is_dark,
+            initial_glass_pref,
+        );
+        Palette::set_current(initial_palette);
+        crate::window_style::apply_material(window, initial_palette.glass);
+        crate::window_style::apply_app_icon(initial_palette.dark);
+        Self::sync_component_theme(initial_palette, window, cx);
+
+        let updater = cx.new(|cx| Updater::new(true, cx));
+        let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+
+        let mut ws = Self {
+            focus,
+            cli_batch_hint,
+            cli_paths,
+            batches: Vec::new(),
+            open_tabs: initial_open_tabs,
+            active_tab_idx: initial_active_tab,
+            active_batch_idx: None,
+            is_scanning: true,
+            diff_scope: store.diff_scope,
+            diff_mode: store.diff_mode,
+            dirty_only: store.dirty_only,
+            unreviewed_only: false,
+            sidebar_collapsed: false,
+            sidebar_width: store.sidebar_width.clamp(190.0, 440.0),
+            dragging_sidebar: false,
+            font_size: 12.0,
+            filter_query: String::new(),
+            closed_repos: HashSet::new(),
+            closed_dirs: HashSet::new(),
+            show_launcher: false,
+            launcher_tab: LauncherTab::AutoMatch,
+            launcher_query: String::new(),
+            tab_context_menu: None,
+            show_preferences: false,
+            preferences_tab: PreferencesTab::Appearance,
+            theme_mode: initial_theme_mode,
+            workspace_theme: initial_workspace_theme,
+            glass: initial_glass_pref,
+            language: initial_language,
+            last_rendered_dark: initial_palette.dark,
+            last_applied_glass: initial_palette.glass,
+            updater,
+            show_notes_panel: false,
+            editing_group_id: None,
+            draft_selected_paths: Vec::new(),
+            scanned_candidates: Vec::new(),
+            is_scanning_dir: false,
+            total_matching_files: 0,
+            visible_files: Vec::new(),
+            sidebar_rows: Vec::new(),
+            selected_key: None,
+            current_diff: None,
+            diff_loading: false,
+            context_lines: 3,
+            diff_cache: HashMap::new(),
+            active_hunk_cursor: 0,
+            selected_line_no: None,
+            horiz_offset: 0.0,
+            sidebar_scroll: UniformListScrollHandle::new(),
+            diff_scroll: UniformListScrollHandle::new(),
+            filter_input,
+            note_input,
+            launcher_search_input,
+            group_name_input,
+            group_dir_input,
+            _subscriptions: vec![
+                sub_filter,
+                sub_note,
+                sub_launcher_search,
+                sub_group_dir,
+                sub_updater,
+            ],
+            store,
+            watcher: None,
+            toast_message: None,
+            _scan_task: None,
+            _dir_scan_task: None,
+            _diff_task: None,
+            _watch_task: None,
+        };
+
+        ws.start_initial_scan(cx);
+        ws.start_watcher_poll_loop(cx);
+        ws
+    }
+
+    pub fn resolved_is_dark(&self, window: &Window) -> bool {
+        let system_is_dark = !matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        self.theme_mode.is_dark(system_is_dark)
+    }
+
+    pub fn set_theme_mode(
+        &mut self,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.theme_mode == mode {
+            return;
+        }
+        self.theme_mode = mode;
+        self.store.theme_mode = mode;
+        self.store.save();
+        self.apply_theme_change(window, cx);
+    }
+
+    pub fn set_workspace_theme(
+        &mut self,
+        theme: WorkspaceTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_theme == theme {
+            return;
+        }
+        self.workspace_theme = theme;
+        self.store.workspace_theme = theme;
+        self.store.save();
+        self.apply_theme_change(window, cx);
+    }
+
+    pub fn toggle_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.glass = !self.glass;
+        self.store.glass = self.glass;
+        self.store.save();
+        self.apply_theme_change(window, cx);
+    }
+
+    pub fn set_language(
+        &mut self,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.store.language = language;
+        self.store.save();
+        locale::set_language(language);
+        crate::apply_app_menus(language, cx);
+
+        self.filter_input.update(cx, |state, cx| {
+            state.set_placeholder(t("Filter repo or file…"), window, cx);
+        });
+        self.note_input.update(cx, |state, cx| {
+            state.set_placeholder(
+                t("Add review note for AI (e.g. missing nil check)…"),
+                window,
+                cx,
+            );
+        });
+        self.launcher_search_input.update(cx, |state, cx| {
+            state.set_placeholder(t("Search iteration name or repo…"), window, cx);
+        });
+        self.group_name_input.update(cx, |state, cx| {
+            state.set_placeholder(
+                t("e.g. ONES Core Backend / P5056 Deliverables"),
+                window,
+                cx,
+            );
+        });
+        self.group_dir_input.update(cx, |state, cx| {
+            state.set_placeholder(t("~/Workspace or any folder path…"), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn sync_component_theme(
+        palette: ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        ComponentTheme::change(
+            if palette.dark {
+                ComponentThemeMode::Dark
+            } else {
+                ComponentThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
+        let theme = ComponentTheme::global_mut(cx);
+        // Critical: gpui-component Root paints `theme.colors.background` over the whole window.
+        // Make it transparent in glass mode so the 60pt macOS backdrop blur actually shows through!
+        theme.colors.background = if palette.glass {
+            gpui::transparent_black()
+        } else {
+            palette.window_bg
+        };
+        theme.colors.foreground = palette.text_body;
+        theme.colors.caret = palette.accent;
+        theme.colors.selection = palette.accent_soft_bg;
+        theme.colors.muted_foreground = palette.text_dim;
+    }
+
+    fn apply_theme_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let system_is_dark = !matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let palette = ThemePalette::from_appearance(
+            self.theme_mode,
+            self.workspace_theme,
+            system_is_dark,
+            self.glass,
+        );
+        Palette::set_current(palette);
+        if palette.glass != self.last_applied_glass {
+            self.last_applied_glass = palette.glass;
+            crate::window_style::apply_material(window, palette.glass);
+        }
+        Self::sync_component_theme(palette, window, cx);
+        if palette.dark != self.last_rendered_dark {
+            self.last_rendered_dark = palette.dark;
+            crate::window_style::apply_app_icon(palette.dark);
+            self.diff_cache.clear();
+            self.load_selected_diff(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn active_batch(&self) -> Option<&WorktreeBatch> {
+        self.active_batch_idx.and_then(|i| self.batches.get(i))
+    }
+
+    pub fn selected_file(&self) -> Option<&ChangedFile> {
+        let key = self.selected_key.as_ref()?;
+        self.visible_files.iter().find(|f| &f.key == key).or_else(|| {
+            self.active_batch().and_then(|b| {
+                b.repos
+                    .iter()
+                    .flat_map(|r| r.files.iter())
+                    .find(|f| &f.key == key)
+            })
+        })
+    }
+
+    pub fn selected_file_index(&self) -> Option<usize> {
+        let key = self.selected_key.as_ref()?;
+        self.visible_files.iter().position(|f| &f.key == key)
+    }
+
+    pub fn set_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_message = Some((msg.into(), Instant::now()));
+        cx.notify();
+    }
+
+    pub fn active_toast(&self) -> Option<&str> {
+        self.toast_message.as_ref().and_then(|(msg, ts)| {
+            if ts.elapsed() < Duration::from_secs(3) {
+                Some(msg.as_str())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Background full discovery of `~/.t3/worktrees` + saved custom groups + CLI custom paths.
+    pub fn start_initial_scan(&mut self, cx: &mut Context<Self>) {
+        self.is_scanning = true;
+        let cli_paths = self.cli_paths.clone();
+        let cli_hint = self.cli_batch_hint.clone();
+        let saved_groups = self.store.custom_groups.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            let discovered = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut batches = Vec::new();
+                    if !cli_paths.is_empty()
+                        && let Some(custom) = build_custom_batch(&cli_paths)
+                    {
+                        batches.push(custom);
+                    }
+                    if let Some(root) = default_worktrees_root() {
+                        batches.extend(discover_batches_in_root(&root));
+                    }
+                    for group in &saved_groups {
+                        batches.push(build_group_batch(group));
+                    }
+                    batches
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.is_scanning = false;
+                this.batches = discovered;
+
+                // Keep only persisted tabs that still resolve to a valid batch
+                let batches_ref = &this.batches;
+                this.open_tabs
+                    .retain(|spec| Self::find_batch_idx(batches_ref, spec).is_some());
+
+                // Handle CLI overrides
+                if !this.cli_paths.is_empty()
+                    && this.resolve_tab_batch_idx(&TabSpec::CliCustom).is_some()
+                {
+                    this.open_or_focus_tab(TabSpec::CliCustom, cx);
+                    return;
+                }
+                if let Some(hint) = cli_hint.as_deref() {
+                    let h = hint.to_lowercase();
+                    if let Some(b) = this.batches.iter().find(|b| {
+                        matches!(b.origin, BatchOrigin::AutoIteration)
+                            && (b.id == h || b.display_name.to_lowercase().contains(&h))
+                    }) {
+                        let spec = TabSpec::AutoBatch {
+                            batch_id: b.id.clone(),
+                        };
+                        this.open_or_focus_tab(spec, cx);
+                        return;
+                    }
+                }
+
+                // If no saved tabs exist yet, open the top active batch automatically
+                if this.open_tabs.is_empty()
+                    && let Some(first) = this.batches.first()
+                {
+                    let spec = match &first.origin {
+                        BatchOrigin::AutoIteration => TabSpec::AutoBatch {
+                            batch_id: first.id.clone(),
+                        },
+                        BatchOrigin::CustomGroup { group_id } => TabSpec::CustomGroup {
+                            group_id: group_id.clone(),
+                        },
+                        BatchOrigin::CliPaths => TabSpec::CliCustom,
+                    };
+                    this.open_tabs.push(spec);
+                    this.active_tab_idx = 0;
+                }
+
+                if this.open_tabs.is_empty() {
+                    this.select_batch(None, cx);
+                } else {
+                    let idx = this.active_tab_idx.min(this.open_tabs.len() - 1);
+                    this.activate_tab(idx, cx);
+                }
+            });
+        });
+
+        self._scan_task = Some(task);
+    }
+
+    pub fn find_batch_idx(batches: &[WorktreeBatch], spec: &TabSpec) -> Option<usize> {
+        match spec {
+            TabSpec::AutoBatch { batch_id } => batches.iter().position(|b| {
+                matches!(b.origin, BatchOrigin::AutoIteration) && &b.id == batch_id
+            }),
+            TabSpec::CustomGroup { group_id } => batches.iter().position(|b| {
+                matches!(&b.origin, BatchOrigin::CustomGroup { group_id: gid } if gid == group_id)
+            }),
+            TabSpec::CliCustom => batches
+                .iter()
+                .position(|b| matches!(b.origin, BatchOrigin::CliPaths)),
+        }
+    }
+
+    pub fn resolve_tab_batch_idx(&self, spec: &TabSpec) -> Option<usize> {
+        Self::find_batch_idx(&self.batches, spec)
+    }
+
+    pub fn persist_tabs(&mut self) {
+        self.store.open_tabs = self.open_tabs.clone();
+        self.store.active_tab_idx = self.active_tab_idx;
+        self.store.save();
+    }
+
+    pub fn open_or_focus_tab(&mut self, spec: TabSpec, cx: &mut Context<Self>) {
+        if let Some(pos) = self.open_tabs.iter().position(|t| t == &spec) {
+            self.activate_tab(pos, cx);
+        } else {
+            self.open_tabs.push(spec);
+            let idx = self.open_tabs.len() - 1;
+            self.activate_tab(idx, cx);
+        }
+    }
+
+    pub fn activate_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        if tab_idx >= self.open_tabs.len() {
+            return;
+        }
+        self.active_tab_idx = tab_idx;
+        let batch_idx = self.resolve_tab_batch_idx(&self.open_tabs[tab_idx]);
+        self.persist_tabs();
+        self.select_batch(batch_idx, cx);
+    }
+
+    pub fn close_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        if tab_idx >= self.open_tabs.len() {
+            return;
+        }
+        self.open_tabs.remove(tab_idx);
+        if self.open_tabs.is_empty() {
+            self.active_tab_idx = 0;
+            self.persist_tabs();
+            self.select_batch(None, cx);
+            return;
+        }
+        let next_idx = if self.active_tab_idx >= self.open_tabs.len() {
+            self.open_tabs.len() - 1
+        } else if tab_idx < self.active_tab_idx {
+            self.active_tab_idx.saturating_sub(1)
+        } else {
+            self.active_tab_idx
+        };
+        self.activate_tab(next_idx, cx);
+    }
+
+    pub fn load_and_open_custom_group(&mut self, group: CustomGroup, cx: &mut Context<Self>) {
+        let group_id = group.id.clone();
+        let group_name = group.name.clone();
+        self.is_scanning = true;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let batch = cx
+                .background_executor()
+                .spawn(async move { build_group_batch(&group) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.is_scanning = false;
+                if let Some(pos) = this.batches.iter().position(|b| {
+                    matches!(&b.origin, BatchOrigin::CustomGroup { group_id: gid } if gid == &group_id)
+                }) {
+                    this.batches[pos] = batch;
+                } else {
+                    this.batches.push(batch);
+                }
+                this.open_or_focus_tab(TabSpec::CustomGroup { group_id }, cx);
+                this.set_toast(
+                    if is_zh() {
+                        format!("已打开分组「{group_name}」")
+                    } else {
+                        format!("Opened group \"{group_name}\"")
+                    },
+                    cx,
+                );
+            });
+        });
+
+        self._scan_task = Some(task);
+    }
+
+    pub fn delete_custom_group(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        self.store.delete_custom_group(group_id);
+        self.batches.retain(|b| {
+            !matches!(&b.origin, BatchOrigin::CustomGroup { group_id: gid } if gid == group_id)
+        });
+        let was_open = self.open_tabs.iter().position(
+            |t| matches!(t, TabSpec::CustomGroup { group_id: gid } if gid == group_id),
+        );
+        if let Some(pos) = was_open {
+            self.close_tab(pos, cx);
+        }
+        if self.editing_group_id.as_deref() == Some(group_id) {
+            self.editing_group_id = None;
+            self.draft_selected_paths.clear();
+        }
+        self.set_toast(t("Deleted custom group"), cx);
+    }
+
+    pub fn select_batch(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
+        self.active_batch_idx = idx;
+        self.diff_cache.clear();
+        self.current_diff = None;
+        self.selected_key = None;
+        self.context_lines = 3;
+        self.selected_line_no = None;
+        self.closed_dirs.clear();
+
+        if let Some((batch_id, paths)) = self.active_batch().map(|b| {
+            (
+                b.id.clone(),
+                b.repos.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
+            )
+        }) {
+            self.store.last_batch_id = Some(batch_id);
+            self.store.save();
+            self.watcher = BatchWatcher::watch_paths(&paths).ok();
+        } else {
+            self.watcher = None;
+        }
+
+        self.rebuild_sidebar_rows(cx);
+        if let Some(first) = self.visible_files.first().cloned() {
+            self.select_file(first.key, false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Re-inspect all repos in the currently active batch without losing selection.
+    pub fn trigger_refresh_active_batch(&mut self, silent: bool, cx: &mut Context<Self>) {
+        let Some(idx) = self.active_batch_idx else {
+            self.start_initial_scan(cx);
+            return;
+        };
+        let Some(batch_snapshot) = self.batches.get(idx).cloned() else {
+            return;
+        };
+        if !silent {
+            self.is_scanning = true;
+            cx.notify();
+        }
+
+        let task = cx.spawn(async move |this, cx| {
+            let refreshed = cx
+                .background_executor()
+                .spawn(async move { refresh_batch(&batch_snapshot) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.is_scanning = false;
+                if let Some(slot) = this.batches.get_mut(idx) {
+                    *slot = refreshed;
+                }
+                this.diff_cache.clear();
+                let prev_key = this.selected_key.clone();
+                this.rebuild_sidebar_rows(cx);
+
+                if let Some(key) = prev_key
+                    && this.visible_files.iter().any(|f| f.key == key)
+                {
+                    this.load_selected_diff(cx);
+                } else if let Some(first) = this.visible_files.first().cloned() {
+                    this.select_file(first.key, false, cx);
+                } else {
+                    this.selected_key = None;
+                    this.current_diff = None;
+                }
+
+                if !silent {
+                    this.set_toast(t("Refreshed batch worktrees"), cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        });
+
+        self._scan_task = Some(task);
+    }
+
+    fn start_watcher_poll_loop(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+
+                let should_refresh = this
+                    .update(cx, |this, cx| {
+                        // Also expire old toast smoothly
+                        if let Some((_, ts)) = &this.toast_message
+                            && ts.elapsed() >= Duration::from_secs(3)
+                        {
+                            this.toast_message = None;
+                            cx.notify();
+                        }
+                        if this.is_scanning {
+                            return false;
+                        }
+                        this.watcher
+                            .as_ref()
+                            .map(|w| w.poll_changed())
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+
+                if should_refresh {
+                    let _ = this.update(cx, |this, cx| {
+                        this.trigger_refresh_active_batch(true, cx);
+                    });
+                }
+            }
+        });
+        self._watch_task = Some(task);
+    }
+
+    pub fn rebuild_sidebar_rows(&mut self, _cx: &mut Context<Self>) {
+        self.visible_files.clear();
+        self.sidebar_rows.clear();
+        self.total_matching_files = 0;
+
+        let Some(batch_idx) = self.active_batch_idx else {
+            return;
+        };
+        let Some(batch) = self.batches.get(batch_idx) else {
+            return;
+        };
+        let batch_id = batch.id.clone();
+        let query = self.filter_query.trim().to_lowercase();
+
+        for repo in &batch.repos {
+            let matching_files: Vec<ChangedFile> = repo
+                .files
+                .iter()
+                .filter(|f| f.matches_scope(self.diff_scope))
+                .filter(|f| {
+                    if self.unreviewed_only && self.store.is_reviewed(&batch_id, &f.key) {
+                        return false;
+                    }
+                    if !query.is_empty() {
+                        let hay = format!("{}/{}", repo.repo_name, f.key.rel_path).to_lowercase();
+                        return hay.contains(&query);
+                    }
+                    true
+                })
+                .cloned()
+                .collect();
+
+            let is_clean = matching_files.is_empty();
+            if is_clean && (self.dirty_only || !query.is_empty() || self.unreviewed_only) {
+                continue;
+            }
+
+            self.total_matching_files += matching_files.len();
+            let collapsed = self.closed_repos.contains(&repo.repo_name);
+
+            self.sidebar_rows.push(SidebarRow::RepoHeader {
+                repo_name: repo.repo_name.clone(),
+                branch: repo.branch.clone(),
+                file_count: matching_files.len(),
+                collapsed,
+                is_clean,
+                has_error: repo.error.is_some(),
+            });
+
+            if collapsed {
+                continue;
+            }
+
+            crate::ui::tree::emit_repo_tree_rows(
+                &repo.repo_name,
+                &matching_files,
+                &self.closed_dirs,
+                &mut self.sidebar_rows,
+                &mut self.visible_files,
+            );
+        }
+    }
+
+    pub fn select_file(&mut self, key: FileKey, scroll_sidebar: bool, cx: &mut Context<Self>) {
+        if self.selected_key.as_ref() == Some(&key) && self.current_diff.is_some() {
+            return;
+        }
+        self.selected_key = Some(key.clone());
+        self.context_lines = 3;
+        self.active_hunk_cursor = 0;
+        self.selected_line_no = None;
+        self.horiz_offset = 0.0;
+
+        if scroll_sidebar
+            && let Some(row_idx) = self.sidebar_rows.iter().position(|r| match r {
+                SidebarRow::FileItem { file, .. } => file.key == key,
+                _ => false,
+            })
+        {
+            self.sidebar_scroll
+                .scroll_to_item(row_idx, ScrollStrategy::Center);
+        }
+
+        self.load_selected_diff(cx);
+        cx.notify();
+    }
+
+    pub fn load_selected_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.selected_file().cloned() else {
+            self.current_diff = None;
+            self.diff_loading = false;
+            return;
+        };
+
+        let scope = self.diff_scope;
+        let ctx_lines = self.context_lines;
+        let cache_key = (file.key.clone(), scope, ctx_lines);
+
+        if let Some(cached) = self.diff_cache.get(&cache_key).cloned() {
+            self.current_diff = Some(cached);
+            self.diff_loading = false;
+            self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+            return;
+        }
+
+        self.diff_loading = true;
+        let is_dark = self.last_rendered_dark;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let raw = load_file_diff(&file, scope, ctx_lines);
+                    Arc::new(build_rendered_diff(file.key, scope, ctx_lines, raw, is_dark))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let key = (rendered.key.clone(), rendered.scope, rendered.context_lines);
+                this.diff_cache.insert(key, rendered.clone());
+
+                if this.selected_key.as_ref() == Some(&rendered.key)
+                    && this.diff_scope == rendered.scope
+                    && this.context_lines == rendered.context_lines
+                {
+                    this.current_diff = Some(rendered);
+                    this.diff_loading = false;
+                    this.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                cx.notify();
+            });
+        });
+
+        self._diff_task = Some(task);
+    }
+
+    pub fn step_file(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.visible_files.is_empty() {
+            return;
+        }
+        let len = self.visible_files.len() as isize;
+        let next_idx = match self.selected_file_index() {
+            Some(cur) => ((cur as isize + delta).rem_euclid(len)) as usize,
+            None => 0,
+        };
+        let key = self.visible_files[next_idx].key.clone();
+        self.select_file(key, true, cx);
+    }
+
+    pub fn step_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(diff) = &self.current_diff else {
+            return;
+        };
+        let indices = match self.diff_mode {
+            DiffMode::Split => &diff.split_hunk_indices,
+            DiffMode::Unified => &diff.unified_hunk_indices,
+        };
+        if indices.is_empty() {
+            return;
+        }
+        let len = indices.len() as isize;
+        let next = ((self.active_hunk_cursor as isize + delta).rem_euclid(len)) as usize;
+        self.active_hunk_cursor = next;
+        let row_idx = indices[next];
+        self.diff_scroll
+            .scroll_to_item(row_idx, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn toggle_reviewed_for(&mut self, key: FileKey, cx: &mut Context<Self>) {
+        let Some(batch_id) = self.active_batch().map(|b| b.id.clone()) else {
+            return;
+        };
+        self.store.toggle_reviewed(&batch_id, &key);
+        if self.unreviewed_only {
+            self.rebuild_sidebar_rows(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        if self.diff_scope == scope {
+            return;
+        }
+        self.diff_scope = scope;
+        self.store.diff_scope = scope;
+        self.store.save();
+
+        let prev = self.selected_key.clone();
+        self.rebuild_sidebar_rows(cx);
+        if let Some(k) = prev
+            && self.visible_files.iter().any(|f| f.key == k)
+        {
+            self.load_selected_diff(cx);
+        } else if let Some(first) = self.visible_files.first().cloned() {
+            self.select_file(first.key, false, cx);
+        } else {
+            self.selected_key = None;
+            self.current_diff = None;
+        }
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.diff_mode == mode {
+            return;
+        }
+        self.diff_mode = mode;
+        self.store.diff_mode = mode;
+        self.store.save();
+        self.active_hunk_cursor = 0;
+        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn toggle_repo_collapse(&mut self, repo_name: &str, cx: &mut Context<Self>) {
+        if self.closed_repos.contains(repo_name) {
+            self.closed_repos.remove(repo_name);
+        } else {
+            self.closed_repos.insert(repo_name.to_string());
+        }
+        self.rebuild_sidebar_rows(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_dir_collapse(
+        &mut self,
+        repo_name: &str,
+        full_path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (repo_name.to_string(), full_path.to_string());
+        if self.closed_dirs.contains(&key) {
+            self.closed_dirs.remove(&key);
+        } else {
+            self.closed_dirs.insert(key);
+        }
+        self.rebuild_sidebar_rows(cx);
+        cx.notify();
+    }
+
+    pub fn expand_context(&mut self, cx: &mut Context<Self>) {
+        self.context_lines = match self.context_lines {
+            3 => 15,
+            15 => 60,
+            60 => 5000,
+            _ => 3,
+        };
+        self.load_selected_diff(cx);
+        let label = if self.context_lines >= 5000 {
+            t("Showing full file context")
+        } else if self.context_lines == 3 {
+            t("Reset context to 3 lines")
+        } else {
+            t("Expanded context lines")
+        };
+        self.set_toast(label, cx);
+    }
+
+    pub fn open_selected_in_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.selected_file() else {
+            return;
+        };
+        let full = file.repo_path.join(&file.key.rel_path);
+        let _ = Command::new("open").arg(&full).spawn();
+        self.set_toast(
+            if is_zh() {
+                format!("已打开 {}", file.file_name)
+            } else {
+                format!("Opened {}", file.file_name)
+            },
+            cx,
+        );
+    }
+
+    pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.selected_file() else {
+            return;
+        };
+        let text = match self.selected_line_no {
+            Some(ln) => format!("{}/{}:{}", file.key.repo_name, file.key.rel_path, ln),
+            None => format!("{}/{}", file.key.repo_name, file.key.rel_path),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.set_toast(
+            if is_zh() {
+                format!("已复制 {text}")
+            } else {
+                format!("Copied {text}")
+            },
+            cx,
+        );
+    }
+
+    pub fn submit_review_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.note_input.read(cx).value().trim().to_string();
+        if body.is_empty() {
+            return;
+        }
+        let Some(batch_id) = self.active_batch().map(|b| b.id.clone()) else {
+            return;
+        };
+        let Some(file) = self.selected_file() else {
+            return;
+        };
+
+        let comment = ReviewComment {
+            id: format!(
+                "{}-{}",
+                chrono::Utc::now().timestamp_millis(),
+                self.store.comments.len()
+            ),
+            batch_id,
+            repo_name: file.key.repo_name.clone(),
+            rel_path: file.key.rel_path.clone(),
+            line_no: self.selected_line_no,
+            body,
+        };
+        self.store.comments.push(comment);
+        self.store.save();
+        self.note_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.set_toast(t("Saved review note for AI"), cx);
+    }
+
+    pub fn delete_review_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.store.comments.retain(|c| c.id != id);
+        self.store.save();
+        cx.notify();
+    }
+
+    pub fn copy_ai_review_markdown(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.active_batch() else {
+            return;
+        };
+        let md = self
+            .store
+            .export_comments_markdown(&batch.display_name, &batch.id);
+        let count = self.store.comments_for_batch(&batch.id).len();
+        cx.write_to_clipboard(ClipboardItem::new_string(md));
+        if count == 0 {
+            self.set_toast(t("Copied batch approval summary for AI"), cx);
+        } else {
+            self.set_toast(
+                if is_zh() {
+                    format!("已复制 {count} 条 AI 审阅备注 (Markdown)")
+                } else {
+                    format!("Copied {count} review notes as Markdown for AI")
+                },
+                cx,
+            );
+        }
+    }
+
+    pub fn review_progress(&self) -> (usize, usize) {
+        let Some(batch) = self.active_batch() else {
+            return (0, 0);
+        };
+        let mut total = 0usize;
+        let mut done = 0usize;
+        for repo in &batch.repos {
+            for f in &repo.files {
+                if f.matches_scope(self.diff_scope) {
+                    total += 1;
+                    if self.store.is_reviewed(&batch.id, &f.key) {
+                        done += 1;
+                    }
+                }
+            }
+        }
+        (done, total)
+    }
+
+    // Action handlers
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed {
+            self.sidebar_collapsed = false;
+        }
+        self.filter_input.read(cx).focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    fn on_refresh(&mut self, _: &RefreshBatch, _: &mut Window, cx: &mut Context<Self>) {
+        self.trigger_refresh_active_batch(false, cx);
+    }
+
+    fn on_next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_file(1, cx);
+    }
+
+    fn on_prev_file(&mut self, _: &PrevFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_file(-1, cx);
+    }
+
+    fn on_next_hunk(&mut self, _: &NextHunk, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_hunk(1, cx);
+    }
+
+    fn on_prev_hunk(&mut self, _: &PrevHunk, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_hunk(-1, cx);
+    }
+
+    fn on_toggle_reviewed(&mut self, _: &ToggleReviewed, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected_key.clone() {
+            self.toggle_reviewed_for(key, cx);
+        }
+    }
+
+    fn on_toggle_split(&mut self, _: &ToggleSplitMode, _: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.diff_mode {
+            DiffMode::Split => DiffMode::Unified,
+            DiffMode::Unified => DiffMode::Split,
+        };
+        self.set_mode(next, cx);
+    }
+
+    fn on_expand_context(&mut self, _: &ExpandContext, _: &mut Window, cx: &mut Context<Self>) {
+        self.expand_context(cx);
+    }
+
+    fn on_toggle_notes(&mut self, _: &ToggleNotesPanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_notes_panel = !self.show_notes_panel;
+        if self.show_notes_panel {
+            self.note_input.read(cx).focus_handle(cx).focus(window);
+        } else {
+            self.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn on_copy_ai_review(&mut self, _: &CopyAiReview, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_ai_review_markdown(cx);
+    }
+
+    fn on_open_editor(&mut self, _: &OpenInEditor, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected_in_editor(cx);
+    }
+
+    fn on_font_up(&mut self, _: &FontSizeUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.font_size = (self.font_size + 1.0).min(18.0);
+        cx.notify();
+    }
+
+    fn on_font_down(&mut self, _: &FontSizeDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.font_size = (self.font_size - 1.0).max(10.0);
+        cx.notify();
+    }
+
+    fn on_font_reset(&mut self, _: &FontSizeReset, _: &mut Window, cx: &mut Context<Self>) {
+        self.font_size = 12.0;
+        cx.notify();
+    }
+
+    fn on_scroll_left(&mut self, _: &ScrollLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.horiz_offset = (self.horiz_offset - 80.0).max(0.0);
+        cx.notify();
+    }
+
+    fn on_scroll_right(&mut self, _: &ScrollRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.horiz_offset = (self.horiz_offset + 80.0).min(1600.0);
+        cx.notify();
+    }
+
+    fn on_scroll_horiz_reset(
+        &mut self,
+        _: &ScrollHorizReset,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.horiz_offset = 0.0;
+        cx.notify();
+    }
+
+    fn on_open_tab_launcher(
+        &mut self,
+        _: &OpenTabLauncher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_launcher(LauncherTab::AutoMatch, window, cx);
+    }
+
+    fn on_close_active_tab(
+        &mut self,
+        _: &CloseActiveTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_tabs.len() > 1 {
+            let idx = self.active_tab_idx;
+            self.close_tab(idx, cx);
+        } else {
+            window.remove_window();
+        }
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open_tabs.len() > 1 {
+            let next = (self.active_tab_idx + 1) % self.open_tabs.len();
+            self.activate_tab(next, cx);
+        }
+    }
+
+    fn on_prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open_tabs.len() > 1 {
+            let prev = (self.active_tab_idx + self.open_tabs.len() - 1) % self.open_tabs.len();
+            self.activate_tab(prev, cx);
+        }
+    }
+
+    fn on_open_preferences(
+        &mut self,
+        _: &OpenPreferences,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_launcher = false;
+        self.show_preferences = !self.show_preferences;
+        cx.notify();
+    }
+
+    fn on_check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_launcher = false;
+        self.preferences_tab = PreferencesTab::Updates;
+        self.show_preferences = true;
+        if self.updater.read(cx).status.can_check {
+            self.updater.update(cx, |u, cx| u.check(cx));
+        }
+        cx.notify();
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_launcher
+            || self.show_notes_panel
+            || self.show_preferences
+            || self.tab_context_menu.is_some()
+        {
+            self.show_launcher = false;
+            self.show_notes_panel = false;
+            self.show_preferences = false;
+            self.tab_context_menu = None;
+        }
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    pub fn render_sidebar_toggle_btn(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("btn-toggle-sidebar")
+            .h(px(24.0))
+            .w(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(gpui::transparent_black())
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .hover(|s| {
+                s.bg(Palette::control_hover())
+                    .border_color(Palette::border_strong())
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sidebar_collapsed = !this.sidebar_collapsed;
+                cx.notify();
+            }))
+            .child(
+                svg()
+                    .path("icons/sidebar.svg")
+                    .size(px(14.0))
+                    .text_color(if !self.sidebar_collapsed {
+                        Palette::text_muted()
+                    } else {
+                        Palette::text_primary()
+                    }),
+            )
+    }
+
+    fn render_pane_tabbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let batch = self.active_batch();
+        let scope = self.diff_scope;
+
+        let (rev_done, rev_total) = self.review_progress();
+        let rev_pct = if rev_total == 0 {
+            0.0
+        } else {
+            (rev_done as f32 / rev_total as f32).clamp(0.0, 1.0)
+        };
+        let notes_count = batch
+            .map(|b| self.store.comments_for_batch(&b.id).len())
+            .unwrap_or(0);
+
+        let tabs_and_plus = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .overflow_hidden()
+            .when(self.sidebar_collapsed, |el| {
+                el.child(self.render_sidebar_toggle_btn(cx)).child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(16.0))
+                        .bg(Palette::border_strong())
+                        .flex_shrink_0()
+                        .mx(px(2.0)),
+                )
+            })
+            // Open Batch / Group Tabs
+            .child(
+                div()
+                    .id("titlebar-tabs")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(self.open_tabs.iter().enumerate().map(|(tab_ix, spec)| {
+                        let is_active = tab_ix == self.active_tab_idx;
+                        let resolved = self
+                            .resolve_tab_batch_idx(spec)
+                            .and_then(|bi| self.batches.get(bi));
+
+                        let (label, meta, is_group, has_dirty) = match (spec, resolved) {
+                            (TabSpec::CustomGroup { .. }, Some(b)) => (
+                                b.display_name.clone(),
+                                format!(
+                                    "{}/{}",
+                                    b.dirty_repo_count(scope),
+                                    b.total_repo_count()
+                                ),
+                                true,
+                                b.dirty_repo_count(scope) > 0,
+                            ),
+                            (TabSpec::AutoBatch { .. }, Some(b)) => (
+                                b.display_name.to_uppercase(),
+                                format!(
+                                    "{}/{}",
+                                    b.dirty_repo_count(scope),
+                                    b.total_repo_count()
+                                ),
+                                false,
+                                b.dirty_repo_count(scope) > 0,
+                            ),
+                            (_, Some(b)) => (
+                                b.display_name.clone(),
+                                format!(
+                                    "{}/{}",
+                                    b.dirty_repo_count(scope),
+                                    b.total_repo_count()
+                                ),
+                                false,
+                                b.dirty_repo_count(scope) > 0,
+                            ),
+                            (TabSpec::AutoBatch { batch_id }, None) => {
+                                (batch_id.to_uppercase(), String::new(), false, false)
+                            }
+                            (TabSpec::CustomGroup { group_id }, None) => {
+                                (group_id.clone(), String::new(), true, false)
+                            }
+                            (TabSpec::CliCustom, None) => {
+                                (t("Custom").to_string(), String::new(), true, false)
+                            }
+                        };
+
+                        div()
+                            .id(SharedString::from(format!("tab-pill-{tab_ix}")))
+                            .h(px(26.0))
+                            .max_w(px(200.0))
+                            .px(px(10.0))
+                            .rounded(px(6.5))
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                Palette::chip_active_bg()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .border_1()
+                            .border_color(if is_active {
+                                Palette::chip_active_border()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(|s| {
+                                s.bg(if is_active {
+                                    Palette::chip_active_bg()
+                                } else {
+                                    Palette::row_hover()
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tab_context_menu = None;
+                                this.activate_tab(tab_ix, cx);
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.tab_context_menu = Some((tab_ix, ev.position));
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.tab_context_menu = None;
+                                    this.close_tab(tab_ix, cx);
+                                }),
+                            )
+                            .child(if is_group {
+                                div()
+                                    .text_size(px(10.0))
+                                    .flex_shrink_0()
+                                    .text_color(if has_dirty {
+                                        Palette::accent_text()
+                                    } else {
+                                        Palette::text_dim()
+                                    })
+                                    .child("◈")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(if has_dirty {
+                                        Palette::add_text()
+                                    } else {
+                                        Palette::text_dim()
+                                    })
+                                    .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(if is_active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if is_active {
+                                        Palette::chip_active_text()
+                                    } else {
+                                        Palette::text_muted()
+                                    })
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .when(!meta.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .text_size(px(9.5))
+                                        .text_color(Palette::text_dim())
+                                        .flex_shrink_0()
+                                        .child(meta),
+                                )
+                            })
+                    })),
+            )
+            // [+] New Tab / Group button
+            .child(
+                div()
+                    .id("btn-new-tab")
+                    .h(px(24.0))
+                    .w(px(24.0))
+                    .flex_shrink_0()
+                    .rounded(px(6.0))
+                    .bg(if self.show_launcher {
+                        Palette::chip_active_bg()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if self.show_launcher {
+                        Palette::chip_active_border()
+                    } else {
+                        Palette::border()
+                    })
+                    .hover(|s| s.bg(Palette::control_hover()))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.0))
+                    .text_color(if self.show_launcher {
+                        Palette::chip_active_text()
+                    } else {
+                        Palette::text_muted()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.show_launcher {
+                            this.show_launcher = false;
+                            this.focus.focus(window);
+                            cx.notify();
+                        } else {
+                            this.open_launcher(LauncherTab::AutoMatch, window, cx);
+                        }
+                    }))
+                    .child("+"),
+            );
+
+        let right_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .flex_shrink_0()
+            // Progress bar
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w(px(38.0))
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(Palette::control_bg())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(38.0 * rev_pct))
+                                    .rounded_full()
+                                    .bg(if rev_total > 0 && rev_done == rev_total {
+                                        Palette::add_text()
+                                    } else {
+                                        Palette::accent()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(Palette::text_muted())
+                            .child(format!("{rev_done}/{rev_total}")),
+                    ),
+            )
+            // Split | Unified toggle
+            .child(
+                div()
+                    .w(px(116.0))
+                    .flex()
+                    .items_center()
+                    .bg(Palette::pill_track_bg())
+                    .border_1()
+                    .border_color(Palette::border())
+                    .rounded(px(6.0))
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .child(self.render_mode_btn(DiffMode::Split, t("Split"), cx))
+                    .child(self.render_mode_btn(DiffMode::Unified, t("Unified"), cx)),
+            )
+            // AI Review Notes icon button (matching clean icon style, with accent dot when notes exist)
+            .child(
+                div()
+                    .id("btn-ai-notes")
+                    .relative()
+                    .h(px(24.0))
+                    .w(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(if self.show_notes_panel {
+                        Palette::seg_active_bg()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if self.show_notes_panel {
+                        Palette::seg_active_border()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|s| {
+                        if self.show_notes_panel {
+                            s
+                        } else {
+                            s.bg(Palette::control_hover())
+                        }
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_notes_panel = !this.show_notes_panel;
+                        if this.show_notes_panel {
+                            this.note_input.read(cx).focus_handle(cx).focus(window);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/notes.svg")
+                            .size(px(13.5))
+                            .text_color(if self.show_notes_panel || notes_count > 0 {
+                                Palette::seg_active_text()
+                            } else {
+                                Palette::text_muted()
+                            }),
+                    )
+                    .when(notes_count > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(3.0))
+                                .right(px(3.0))
+                                .w(px(5.0))
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(Palette::accent()),
+                        )
+                    }),
+            );
+
+        div()
+            .h(px(38.0))
+            .w_full()
+            .flex_shrink_0()
+            .bg(Palette::titlebar_bg())
+            .border_b_1()
+            .border_color(Palette::border())
+            .pl(px(if self.sidebar_collapsed { 78.0 } else { 10.0 }))
+            .pr(px(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(tabs_and_plus)
+            .child(right_controls)
+    }
+
+    fn render_mode_btn(
+        &self,
+        mode: DiffMode,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.diff_mode == mode;
+        div()
+            .id(SharedString::from(format!("mode-{label}")))
+            .h(px(20.0))
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .whitespace_nowrap()
+            .bg(if active {
+                Palette::seg_active_bg()
+            } else {
+                gpui::transparent_black()
+            })
+            .text_size(px(11.0))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if active {
+                Palette::seg_active_text()
+            } else {
+                Palette::text_muted()
+            })
+            .hover(|s| {
+                if active {
+                    s
+                } else {
+                    s.bg(Palette::row_hover())
+                        .text_color(Palette::text_primary())
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_mode(mode, cx);
+            }))
+            .child(label)
+    }
+
+    fn render_notes_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let batch_id = self
+            .active_batch()
+            .map(|b| b.id.clone())
+            .unwrap_or_default();
+        let comments: Vec<ReviewComment> = self
+            .store
+            .comments_for_batch(&batch_id)
+            .into_iter()
+            .cloned()
+            .collect();
+
+        let target_label = match (self.selected_file(), self.selected_line_no) {
+            (Some(f), Some(ln)) => format!("{}/{}:{}", f.key.repo_name, f.key.rel_path, ln),
+            (Some(f), None) => format!("{}/{}", f.key.repo_name, f.key.rel_path),
+            (None, _) => t("Select a file to attach a note").to_string(),
+        };
+
+        div()
+            .w(px(320.0))
+            .h_full()
+            .bg(Palette::sidebar_bg())
+            .border_l_1()
+            .border_color(Palette::border())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .border_b_1()
+                    .border_color(Palette::border())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_primary())
+                            .child(if is_zh() {
+                                format!("AI 审阅备注 ({})", comments.len())
+                            } else {
+                                format!("AI Review Notes ({})", comments.len())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("btn-copy-ai-md")
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .bg(Palette::chip_active_bg())
+                                    .border_1()
+                                    .border_color(Palette::chip_active_border())
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .text_size(px(10.5))
+                                    .text_color(Palette::chip_active_text())
+                                    .hover(|s| s.bg(Palette::row_selected()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_ai_review_markdown(cx);
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/copy.svg")
+                                            .size(px(11.0))
+                                            .text_color(Palette::chip_active_text()),
+                                    )
+                                    .child(t("Copy MD")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-close-notes")
+                                    .px(px(5.0))
+                                    .text_size(px(12.0))
+                                    .text_color(Palette::text_muted())
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(Palette::text_primary()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_notes_panel = false;
+                                        this.focus.focus(window);
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
+                    ),
+            )
+            // Add note composer
+            .child(
+                div()
+                    .p(px(10.0))
+                    .border_b_1()
+                    .border_color(Palette::border_subtle())
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(Palette::accent_text())
+                            .truncate()
+                            .child(if is_zh() {
+                                format!("目标：{target_label}")
+                            } else {
+                                format!("Target: {target_label}")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .bg(Palette::input_bg())
+                            .border_1()
+                            .border_color(Palette::border_strong())
+                            .rounded(px(6.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .child(Input::new(&self.note_input).appearance(false)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("btn-add-note")
+                                    .h(px(22.0))
+                                    .px(px(10.0))
+                                    .rounded(px(5.0))
+                                    .bg(Palette::control_bg())
+                                    .border_1()
+                                    .border_color(Palette::border_strong())
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.0))
+                                    .text_color(Palette::text_primary())
+                                    .hover(|s| s.bg(Palette::control_hover()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_review_note(window, cx);
+                                    }))
+                                    .child(t("Add Note (↵)")),
+                            ),
+                    ),
+            )
+            // Existing comments list
+            .child(
+                div()
+                    .id("notes-list-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .when(comments.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .p(px(12.0))
+                                .text_size(px(11.0))
+                                .text_color(Palette::text_dim())
+                                .child(t("Click any diff line, jot down feedback, then click Copy MD to hand it back to AI.")),
+                        )
+                    })
+                    .children(comments.into_iter().map(|c| {
+                        let cid = c.id.clone();
+                        let loc = match c.line_no {
+                            Some(ln) => format!("{}/{}:{}", c.repo_name, c.rel_path, ln),
+                            None => format!("{}/{}", c.repo_name, c.rel_path),
+                        };
+                        let jump_key = FileKey::new(c.repo_name.clone(), c.rel_path.clone());
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(Palette::pill_track_bg())
+                            .border_1()
+                            .border_color(Palette::border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("note-jump-{cid}")))
+                                            .text_size(px(10.0))
+                                            .text_color(Palette::accent_text())
+                                            .truncate()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_file(jump_key.clone(), true, cx);
+                                            }))
+                                            .child(loc),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("note-del-{cid}")))
+                                            .text_size(px(11.0))
+                                            .text_color(Palette::text_dim())
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(Palette::del_text()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.delete_review_note(&cid, cx);
+                                            }))
+                                            .child("×"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Palette::text_body())
+                                    .child(c.body),
+                            )
+                    })),
+            )
+    }
+
+    fn render_tab_context_menu(
+        &self,
+        tab_ix: usize,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let spec = self.open_tabs.get(tab_ix).cloned();
+        let custom_group = match &spec {
+            Some(TabSpec::CustomGroup { group_id }) => self
+                .store
+                .custom_groups
+                .iter()
+                .find(|g| &g.id == group_id)
+                .cloned(),
+            _ => None,
+        };
+        let resolved_batch_idx = spec.as_ref().and_then(|s| self.resolve_tab_batch_idx(s));
+        let is_custom_group = custom_group.is_some();
+
+        let menu_width = px(188.0);
+        let win_w = window.bounds().size.width;
+        let left = pos
+            .x
+            .min((win_w - menu_width - px(8.0)).max(px(8.0)))
+            .max(px(8.0));
+        let top = pos.y.max(px(32.0));
+
+        let group_for_edit = custom_group.clone();
+        let group_id_for_del = custom_group.map(|g| g.id);
+
+        div()
+            .id("tab-context-menu-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("tab-context-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(menu_width)
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Edit action
+                    .child(
+                        div()
+                            .id("ctx-tab-edit")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_primary())
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.tab_context_menu = None;
+                                if let Some(group) = group_for_edit.clone() {
+                                    this.show_launcher = true;
+                                    this.show_preferences = false;
+                                    this.launcher_tab = LauncherTab::CustomGroup;
+                                    this.load_group_into_draft(group, window, cx);
+                                } else {
+                                    this.edit_batch_as_custom_group(
+                                        resolved_batch_idx,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(if is_custom_group {
+                                t("Edit Group")
+                            } else {
+                                t("Edit as Custom Group…")
+                            }),
+                    )
+                    // Close tab (for custom groups, keeps the saved group intact)
+                    .when(is_custom_group, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-tab-close-only")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_secondary())
+                                .hover(|s| {
+                                    s.bg(Palette::row_hover())
+                                        .text_color(Palette::text_primary())
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tab_context_menu = None;
+                                    this.close_tab(tab_ix, cx);
+                                }))
+                                .child(t("Close Tab"))
+                                .child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("⌘W"),
+                                ),
+                        )
+                    })
+                    // Subtle separator
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .my(px(2.0))
+                            .mx(px(6.0))
+                            .bg(Palette::border_subtle()),
+                    )
+                    // Delete group (or close/remove tab for non-custom tabs)
+                    .child(
+                        div()
+                            .id("ctx-tab-delete")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.0))
+                            .text_color(Palette::del_text())
+                            .hover(|s| s.bg(Palette::del_row_bg()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tab_context_menu = None;
+                                if let Some(gid) = group_id_for_del.clone() {
+                                    this.delete_custom_group(&gid, cx);
+                                } else {
+                                    this.close_tab(tab_ix, cx);
+                                }
+                            }))
+                            .child(if is_custom_group {
+                                t("Delete Group")
+                            } else {
+                                t("Close Tab")
+                            })
+                            .when(!is_custom_group, |el| {
+                                el.child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("⌘W"),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    fn render_statusbar(&self) -> impl IntoElement {
+        let source = self
+            .active_batch()
+            .map(|b| b.source_label.clone())
+            .unwrap_or_else(|| "~/.t3/worktrees".to_string());
+        let watching = self.watcher.is_some();
+        let toast = self.active_toast().map(|s| s.to_string());
+
+        div()
+            .h(px(24.0))
+            .w_full()
+            .bg(Palette::statusbar_bg())
+            .border_t_1()
+            .border_color(Palette::border())
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(10.5))
+            .text_color(Palette::text_muted())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(if watching {
+                                        Palette::add_text()
+                                    } else {
+                                        Palette::text_dim()
+                                    }),
+                            )
+                            .child(source),
+                    )
+                    .child(if watching {
+                        t("FSEvents live")
+                    } else {
+                        t("Manual refresh")
+                    })
+                    .child(match toast {
+                        Some(msg) => div().text_color(Palette::accent_text()).child(msg),
+                        None => div()
+                            .text_color(Palette::text_dim())
+                            .child(t("Read-only review mode")),
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .text_color(Palette::text_dim())
+                    .child(t("⌘T New Tab/Group"))
+                    .child(t("⌘R Refresh"))
+                    .child(t("J/K Files"))
+                    .child(t("[/] Hunks"))
+                    .child(t("R Reviewed"))
+                    .child(t("S Split/Unified"))
+                    .child(t("⌘K Filter")),
+            )
+    }
+}
+
+impl Render for BatchDiffWorkspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sync dynamic MonoTerm palette & handle live macOS System Light/Dark transitions
+        let system_is_dark = !matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let palette = ThemePalette::from_appearance(
+            self.theme_mode,
+            self.workspace_theme,
+            system_is_dark,
+            self.glass,
+        );
+        Palette::set_current(palette);
+        if palette.glass != self.last_applied_glass {
+            self.last_applied_glass = palette.glass;
+            crate::window_style::apply_material(window, palette.glass);
+        }
+        if palette.dark != self.last_rendered_dark {
+            self.last_rendered_dark = palette.dark;
+            crate::window_style::apply_app_icon(palette.dark);
+            Self::sync_component_theme(palette, window, cx);
+            self.diff_cache.clear();
+            self.load_selected_diff(cx);
+        }
+
+        div()
+            .id("batchdiff-root")
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_open_preferences))
+            .on_action(cx.listener(Self::on_check_for_updates))
+            .on_action(cx.listener(Self::on_open_tab_launcher))
+            .on_action(cx.listener(Self::on_close_active_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_focus_filter))
+            .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_next_file))
+            .on_action(cx.listener(Self::on_prev_file))
+            .on_action(cx.listener(Self::on_next_hunk))
+            .on_action(cx.listener(Self::on_prev_hunk))
+            .on_action(cx.listener(Self::on_toggle_reviewed))
+            .on_action(cx.listener(Self::on_toggle_split))
+            .on_action(cx.listener(Self::on_expand_context))
+            .on_action(cx.listener(Self::on_toggle_notes))
+            .on_action(cx.listener(Self::on_copy_ai_review))
+            .on_action(cx.listener(Self::on_open_editor))
+            .on_action(cx.listener(Self::on_font_up))
+            .on_action(cx.listener(Self::on_font_down))
+            .on_action(cx.listener(Self::on_font_reset))
+            .on_action(cx.listener(Self::on_scroll_left))
+            .on_action(cx.listener(Self::on_scroll_right))
+            .on_action(cx.listener(Self::on_scroll_horiz_reset))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.dragging_sidebar {
+                    let x: f32 = ev.position.x.into();
+                    this.sidebar_width = x.clamp(190.0, 440.0);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.dragging_sidebar {
+                        this.dragging_sidebar = false;
+                        this.store.sidebar_width = this.sidebar_width;
+                        this.store.save();
+                        cx.notify();
+                    }
+                }),
+            )
+            .size_full()
+            .bg(Palette::window_bg())
+            .text_color(Palette::text_body())
+            .flex()
+            .overflow_hidden()
+            .relative()
+            // Left Full-Height Sidebar
+            .when(!self.sidebar_collapsed, |el| {
+                el.child(self.render_sidebar(window, cx))
+            })
+            // Right Main Frame (houses Tab Bar at top + Diff Pane in middle + Status Bar at bottom)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(self.render_pane_tabbar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .overflow_hidden()
+                            .child(self.render_diff_pane(window, cx))
+                            .when(self.show_notes_panel, |el| {
+                                el.child(self.render_notes_drawer(cx))
+                            }),
+                    )
+                    .child(self.render_statusbar()),
+            )
+            // Zero-gap 5px resize sash straddling the exact 1px sidebar border
+            .when(!self.sidebar_collapsed, |el| {
+                el.child(
+                    div()
+                        .id("sidebar-sash")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(self.sidebar_width - 2.0))
+                        .w(px(5.0))
+                        .cursor_col_resize()
+                        .bg(gpui::transparent_black())
+                        .hover(|s| s.bg(Palette::accent_soft_border()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.dragging_sidebar = true;
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
+            // Floating New Tab & Custom Group Modal
+            .when(self.show_launcher, |el| {
+                el.child(self.render_launcher_modal(cx))
+            })
+            // Floating Preferences Modal (Appearance + Updates)
+            .when(self.show_preferences, |el| {
+                el.child(self.render_preferences_modal(window, cx))
+            })
+            // Right-click Context Menu for Tabs
+            .when_some(self.tab_context_menu, |el, (tab_ix, pos)| {
+                el.child(self.render_tab_context_menu(tab_ix, pos, window, cx))
+            })
+    }
+}
+
+

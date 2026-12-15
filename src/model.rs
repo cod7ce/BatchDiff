@@ -1,0 +1,311 @@
+use std::ops::Range;
+use std::path::PathBuf;
+
+use gpui::HighlightStyle;
+use serde::{Deserialize, Serialize};
+
+/// Scope filter for which working-tree changes to display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiffScope {
+    /// Unstaged modifications + untracked files (the primary review target)
+    Unstaged,
+    /// Only untracked (`?`) new files
+    Untracked,
+    /// Staged + unstaged + untracked changes against HEAD
+    All,
+}
+
+impl DiffScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unstaged => "Unstaged",
+            Self::Untracked => "Untracked",
+            Self::All => "All",
+        }
+    }
+}
+
+/// Diff presentation layout mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiffMode {
+    Split,
+    Unified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    Copied,
+    Unmerged,
+}
+
+impl FileStatus {
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Modified => "M",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Untracked => "?",
+            Self::Copied => "C",
+            Self::Unmerged => "U",
+        }
+    }
+}
+
+/// Unique key identifying a file within a batch (`repo_name::rel_path`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileKey {
+    pub repo_name: String,
+    pub rel_path: String,
+}
+
+impl FileKey {
+    pub fn new(repo_name: impl Into<String>, rel_path: impl Into<String>) -> Self {
+        Self {
+            repo_name: repo_name.into(),
+            rel_path: rel_path.into(),
+        }
+    }
+
+    pub fn persisted_id(&self, batch_key: &str) -> String {
+        format!("{batch_key}::{}::{}", self.repo_name, self.rel_path)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChangedFile {
+    pub key: FileKey,
+    pub repo_path: PathBuf,
+    pub dir: String,
+    pub file_name: String,
+    pub status: FileStatus,
+    pub is_staged: bool,
+    pub is_unstaged: bool,
+    pub is_untracked: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub old_path: Option<String>,
+}
+
+impl ChangedFile {
+    pub fn matches_scope(&self, scope: DiffScope) -> bool {
+        match scope {
+            DiffScope::Unstaged => self.is_unstaged || self.is_untracked,
+            DiffScope::Untracked => self.is_untracked,
+            DiffScope::All => self.is_staged || self.is_unstaged || self.is_untracked,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WorktreeRepo {
+    pub repo_name: String,
+    pub worktree_name: String,
+    pub path: PathBuf,
+    pub branch: String,
+    pub files: Vec<ChangedFile>,
+    pub error: Option<String>,
+}
+
+impl WorktreeRepo {
+    pub fn files_in_scope(&self, scope: DiffScope) -> usize {
+        self.files.iter().filter(|f| f.matches_scope(scope)).count()
+    }
+}
+
+/// Identifies whether a batch came from auto-discovery or a user-defined group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchOrigin {
+    AutoIteration,
+    CustomGroup { group_id: String },
+    CliPaths,
+}
+
+/// A user-created persistent group of repositories from one or more directories.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomGroup {
+    pub id: String,
+    pub name: String,
+    /// Optional last-scanned base directory (for display / editing convenience)
+    pub base_dir: Option<String>,
+    /// Explicit list of git repo / worktree paths included in this group
+    pub repo_paths: Vec<PathBuf>,
+}
+
+/// A tab pinned in the top titlebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabSpec {
+    AutoBatch { batch_id: String },
+    CustomGroup { group_id: String },
+    CliCustom,
+}
+
+/// Candidate repository discovered when scanning a user-chosen folder for a CustomGroup.
+#[derive(Debug, Clone)]
+pub struct ScannedRepoCandidate {
+    pub display_name: String,
+    pub branch: String,
+    pub path: PathBuf,
+    pub dirty_count: usize,
+}
+
+/// A batch aggregates worktrees across multiple repos sharing an iteration name (e.g. `p5056`),
+/// or a user-defined custom group of repositories.
+#[derive(Debug, Clone)]
+pub struct WorktreeBatch {
+    /// Normalized unique key (e.g. `"p5056"` or `"group:<id>"`)
+    pub id: String,
+    /// Display label (e.g. `"p5056"` or `"ONES 后端核心"`)
+    pub display_name: String,
+    /// Root description shown in statusbar (e.g. `"~/.t3/worktrees/*/p5056"`)
+    pub source_label: String,
+    pub origin: BatchOrigin,
+    pub repos: Vec<WorktreeRepo>,
+}
+
+impl WorktreeBatch {
+    pub fn dirty_repo_count(&self, scope: DiffScope) -> usize {
+        self.repos
+            .iter()
+            .filter(|r| r.files_in_scope(scope) > 0)
+            .count()
+    }
+
+    pub fn total_repo_count(&self) -> usize {
+        self.repos.len()
+    }
+
+    pub fn file_count(&self, scope: DiffScope) -> usize {
+        self.repos.iter().map(|r| r.files_in_scope(scope)).sum()
+    }
+
+    pub fn stats_in_scope(&self, scope: DiffScope) -> (usize, usize) {
+        let mut add = 0;
+        let mut del = 0;
+        for repo in &self.repos {
+            for f in &repo.files {
+                if f.matches_scope(scope) {
+                    add += f.additions;
+                    del += f.deletions;
+                }
+            }
+        }
+        (add, del)
+    }
+}
+
+/// A styled line of code ready for GPUI `StyledText`.
+#[derive(Debug, Clone)]
+pub struct HighlightedLine {
+    pub text: String,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Context,
+    Added,
+    Deleted,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawDiffLine {
+    pub kind: LineKind,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawHunk {
+    pub header: String,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub lines: Vec<RawDiffLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawFileDiff {
+    #[allow(dead_code)]
+    pub is_binary: bool,
+    pub notice: Option<String>,
+    pub hunks: Vec<RawHunk>,
+    #[allow(dead_code)]
+    pub additions: usize,
+    #[allow(dead_code)]
+    pub deletions: usize,
+}
+
+/// A single virtualized row in Side-by-Side (Split) mode.
+#[derive(Debug, Clone)]
+pub enum SplitRow {
+    HunkHeader {
+        header: String,
+        expandable_lines: Option<usize>,
+    },
+    Pair {
+        left: Option<SplitCell>,
+        right: Option<SplitCell>,
+    },
+    Notice(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitCell {
+    pub line_no: usize,
+    pub kind: LineKind,
+    pub line: HighlightedLine,
+}
+
+/// A single virtualized row in Unified mode.
+#[derive(Debug, Clone)]
+pub enum UnifiedRow {
+    HunkHeader {
+        header: String,
+        expandable_lines: Option<usize>,
+    },
+    Line {
+        kind: LineKind,
+        old_line: Option<usize>,
+        new_line: Option<usize>,
+        line: HighlightedLine,
+    },
+    Notice(String),
+}
+
+/// Marker entry for the right-edge diff minimap.
+#[derive(Debug, Clone, Copy)]
+pub struct MinimapMark {
+    pub row_index: usize,
+    pub kind: LineKind,
+}
+
+/// Pre-computed, syntax-highlighted diff ready for instant 120fps `uniform_list` rendering.
+#[derive(Debug, Clone)]
+pub struct RenderedFileDiff {
+    pub key: FileKey,
+    pub scope: DiffScope,
+    pub context_lines: usize,
+    pub split_rows: Vec<SplitRow>,
+    pub unified_rows: Vec<UnifiedRow>,
+    pub split_hunk_indices: Vec<usize>,
+    pub unified_hunk_indices: Vec<usize>,
+    pub split_marks: Vec<MinimapMark>,
+    pub unified_marks: Vec<MinimapMark>,
+}
+
+/// Lightweight line-level review note for exporting feedback to an AI coding agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewComment {
+    pub id: String,
+    pub batch_id: String,
+    pub repo_name: String,
+    pub rel_path: String,
+    pub line_no: Option<usize>,
+    pub body: String,
+}

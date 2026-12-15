@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BatchDiff · ONES — App Icon Concepts</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif);
+    color: var(--foreground, #e8ecf5);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+
+  .card {
+    background: var(--card, #181b24);
+    border: 1px solid var(--border, #292e3e);
+    border-radius: var(--radius, 12px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tag {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--foreground, #eef1f8);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(76, 141, 255, 0.16);
+    border: 1px solid rgba(76, 141, 255, 0.35);
+    color: #8cb4ff;
+  }
+  .badge-alt {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--muted-foreground, #9aa3b8);
+  }
+
+  .stage {
+    height: 158px;
+    border-radius: 10px;
+    background: radial-gradient(circle at 50% 35%, #232838 0%, #12151d 100%);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .icon-lg {
+    width: 112px;
+    height: 112px;
+    filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.55));
+    flex-shrink: 0;
+  }
+
+  .mini-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .dock-pill {
+    padding: 7px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-md {
+    width: 40px;
+    height: 40px;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.45));
+  }
+  .icon-sm {
+    width: 22px;
+    height: 22px;
+  }
+  .size-hint {
+    font-size: 9.5px;
+    color: #7d869e;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .desc {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9aa3b8);
+    line-height: 1.5;
+  }
+
+  /* Simulated macOS Dock strip at bottom */
+  .dock-bar-wrap {
+    margin-top: 12px;
+    background: var(--card, #181b24);
+    border: 1px solid var(--border, #292e3e);
+    border-radius: var(--radius, 12px);
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .dock-label {
+    font-size: 11px;
+    color: var(--muted-foreground, #9aa3b8);
+  }
+  .dock-label strong {
+    color: var(--foreground, #eef1f8);
+    display: block;
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+  .macos-dock {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 16px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(46, 52, 70, 0.72), rgba(26, 29, 40, 0.85));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+  .dock-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .dock-slot {
+    width: 44px;
+    height: 44px;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.45));
+  }
+  .dock-item span {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #c5cde0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+</style>
+</head>
+<body>
+
+<div class="grid">
+  <!-- Option A: Split Layers -->
+  <div class="card">
+    <div class="card-top">
+      <span class="tag">A · Split Layers（多仓分层对照）</span>
+      <span class="badge">推荐</span>
+    </div>
+    <div class="stage">
+      <svg class="icon-lg" id="svg-a" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="a-bg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#222738"/>
+            <stop offset="100%" stop-color="#11141d"/>
+          </linearGradient>
+          <linearGradient id="a-rim" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0.03"/>
+          </linearGradient>
+          <linearGradient id="a-left" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3c2028"/>
+            <stop offset="100%" stop-color="#26171d"/>
+          </linearGradient>
+          <linearGradient id="a-right" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#1b3a2c"/>
+            <stop offset="100%" stop-color="#152620"/>
+          </linearGradient>
+          <linearGradient id="a-div" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#6ca4ff"/>
+            <stop offset="100%" stop-color="#3fb950"/>
+          </linearGradient>
+        </defs>
+        <!-- macOS Squircle Base -->
+        <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#a-bg)"/>
+        <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="url(#a-rim)" stroke-width="2"/>
+        <!-- Back stacked repo cards (Batch metaphor) -->
+        <rect x="64" y="42" width="128" height="26" rx="10" fill="#2d344a" opacity="0.55"/>
+        <rect x="50" y="54" width="156" height="28" rx="12" fill="#323b54" opacity="0.82"/>
+        <!-- Front Split Diff Card -->
+        <rect x="38" y="68" width="180" height="142" rx="20" fill="#181b25" stroke="#424b68" stroke-width="2.5"/>
+        <!-- Left half (Deleted / Old) -->
+        <path d="M58 70 H128 V208 H58 A18 18 0 0 1 40 190 V88 A18 18 0 0 1 58 70 Z" fill="url(#a-left)"/>
+        <!-- Right half (Added / New) -->
+        <path d="M128 70 H198 A18 18 0 0 1 216 88 V190 A18 18 0 0 1 198 208 H128 V70 Z" fill="url(#a-right)"/>
+        <!-- Center luminous split bar -->
+        <rect x="126" y="70" width="4" height="138" fill="url(#a-div)"/>
+        <!-- Left diff code bars -->
+        <rect x="56" y="96" width="52" height="9" rx="4.5" fill="#7d869e" opacity="0.45"/>
+        <rect x="56" y="117" width="46" height="11" rx="5.5" fill="#f47067"/>
+        <rect x="56" y="138" width="56" height="11" rx="5.5" fill="#f47067" opacity="0.72"/>
+        <rect x="56" y="160" width="38" height="9" rx="4.5" fill="#7d869e" opacity="0.4"/>
+        <rect x="56" y="179" width="48" height="9" rx="4.5" fill="#7d869e" opacity="0.3"/>
+        <!-- Right diff code bars -->
+        <rect x="144" y="96" width="52" height="9" rx="4.5" fill="#7d869e" opacity="0.45"/>
+        <rect x="144" y="117" width="58" height="11" rx="5.5" fill="#4ac26b"/>
+        <rect x="144" y="138" width="46" height="11" rx="5.5" fill="#4ac26b"/>
+        <rect x="144" y="159" width="52" height="11" rx="5.5" fill="#4ac26b" opacity="0.75"/>
+        <rect x="144" y="180" width="36" height="9" rx="4.5" fill="#7d869e" opacity="0.35"/>
+      </svg>
+      <div class="mini-col">
+        <div class="dock-pill">
+          <div class="icon-md" data-clone="svg-a"></div>
+          <div class="icon-sm" data-clone="svg-a"></div>
+        </div>
+        <span class="size-hint">Dock 40px / Bar 22px</span>
+      </div>
+    </div>
+    <div class="desc">顶部叠层卡片代表「多仓批次」，主体红/绿左右对照直指 Side-by-Side Diff，与 BatchDiff 界面配色完全统一。</div>
+  </div>
+
+  <!-- Option B: Worktree Prism -->
+  <div class="card">
+    <div class="card-top">
+      <span class="tag">B · Worktree Merge（工作树汇聚）</span>
+      <span class="badge badge-alt">工程风</span>
+    </div>
+    <div class="stage">
+      <svg class="icon-lg" id="svg-b" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="b-bg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#191f2e"/>
+            <stop offset="100%" stop-color="#0d1017"/>
+          </linearGradient>
+          <linearGradient id="b-glow" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#4c8dff"/>
+            <stop offset="100%" stop-color="#3fb950"/>
+          </linearGradient>
+        </defs>
+        <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#b-bg)"/>
+        <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2"/>
+        <!-- Subtle radial ambient glow -->
+        <circle cx="152" cy="128" r="72" fill="#3fb950" opacity="0.09"/>
+        <!-- Three worktree branch curves converging -->
+        <path d="M68 74 C108 74, 110 128, 146 128" fill="none" stroke="#4c8dff" stroke-width="11" stroke-linecap="round"/>
+        <path d="M68 128 H146" fill="none" stroke="#8cb4ff" stroke-width="11" stroke-linecap="round"/>
+        <path d="M68 182 C108 182, 110 128, 146 128" fill="none" stroke="#3fb950" stroke-width="11" stroke-linecap="round"/>
+        <!-- Left repo nodes -->
+        <circle cx="66" cy="74" r="14" fill="#182032" stroke="#4c8dff" stroke-width="6"/>
+        <circle cx="66" cy="128" r="14" fill="#182032" stroke="#8cb4ff" stroke-width="6"/>
+        <circle cx="66" cy="182" r="14" fill="#182032" stroke="#3fb950" stroke-width="6"/>
+        <!-- Right Diff Prism Badge -->
+        <rect x="142" y="76" width="66" height="104" rx="18" fill="#1f2536" stroke="url(#b-glow)" stroke-width="3.5"/>
+        <!-- Plus & Minus inside prism -->
+        <rect x="160" y="106" width="30" height="7.5" rx="3.75" fill="#4ac26b"/>
+        <rect x="171.25" y="94.75" width="7.5" height="30" rx="3.75" fill="#4ac26b"/>
+        <rect x="160" y="146" width="30" height="7.5" rx="3.75" fill="#f47067"/>
+      </svg>
+      <div class="mini-col">
+        <div class="dock-pill">
+          <div class="icon-md" data-clone="svg-b"></div>
+          <div class="icon-sm" data-clone="svg-b"></div>
+        </div>
+        <span class="size-hint">Dock 40px / Bar 22px</span>
+      </div>
+    </div>
+    <div class="desc">左侧三条 Worktree 分支汇入右侧统一的 <strong>±</strong> Diff 棱镜，强调 t3 multi-repo 聚合工作流，极客辨识度高。</div>
+  </div>
+
+  <!-- Option C: ± Monogram Glass -->
+  <div class="card">
+    <div class="card-top">
+      <span class="tag">C · ± Glass Monogram（极简玻璃符号）</span>
+      <span class="badge badge-alt">极简</span>
+    </div>
+    <div class="stage">
+      <svg class="icon-lg" id="svg-c" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="c-bg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#1e222e"/>
+            <stop offset="100%" stop-color="#0f1117"/>
+          </linearGradient>
+          <linearGradient id="c-green" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#63e285"/>
+            <stop offset="100%" stop-color="#2ea043"/>
+          </linearGradient>
+          <linearGradient id="c-red" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ff857c"/>
+            <stop offset="100%" stop-color="#d93f38"/>
+          </linearGradient>
+          <clipPath id="c-clip">
+            <rect x="12" y="12" width="232" height="232" rx="54"/>
+          </clipPath>
+        </defs>
+        <g clip-path="url(#c-clip)">
+          <rect x="12" y="12" width="232" height="232" fill="url(#c-bg)"/>
+          <!-- Diagonal glass split sheen -->
+          <polygon points="12,244 244,12 244,244" fill="#ffffff" opacity="0.035"/>
+          <line x1="36" y1="220" x2="220" y2="36" stroke="#ffffff" stroke-opacity="0.1" stroke-width="2"/>
+          <!-- Bold + top-left -->
+          <rect x="54" y="88" width="76" height="18" rx="9" fill="url(#c-green)"/>
+          <rect x="83" y="59" width="18" height="76" rx="9" fill="url(#c-green)"/>
+          <!-- Bold - bottom-right -->
+          <rect x="126" y="156" width="76" height="18" rx="9" fill="url(#c-red)"/>
+          <!-- Subtle 3-dot batch mark top-right -->
+          <circle cx="176" cy="64" r="6" fill="#4c8dff" opacity="0.9"/>
+          <circle cx="195" cy="64" r="6" fill="#4c8dff" opacity="0.55"/>
+          <circle cx="195" cy="83" r="6" fill="#4c8dff" opacity="0.32"/>
+        </g>
+        <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2"/>
+      </svg>
+      <div class="mini-col">
+        <div class="dock-pill">
+          <div class="icon-md" data-clone="svg-c"></div>
+          <div class="icon-sm" data-clone="svg-c"></div>
+        </div>
+        <span class="size-hint">Dock 40px / Bar 22px</span>
+      </div>
+    </div>
+    <div class="desc">超大几何 <strong>+</strong> / <strong>-</strong> 搭配斜向玻璃光泽和右上角多仓点阵，小尺寸下清晰度最高，耐看不过时。</div>
+  </div>
+
+  <!-- Option D: ONES Cobalt Split -->
+  <div class="card">
+    <div class="card-top">
+      <span class="tag">D · ONES Cobalt（亮蓝双栏徽章）</span>
+      <span class="badge badge-alt">高对比</span>
+    </div>
+    <div class="stage">
+      <svg class="icon-lg" id="svg-d" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="d-bg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#2b6ef6"/>
+            <stop offset="55%" stop-color="#1b42a8"/>
+            <stop offset="100%" stop-color="#112255"/>
+          </linearGradient>
+        </defs>
+        <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#d-bg)"/>
+        <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
+        <!-- Stacked top repo tabs -->
+        <rect x="66" y="46" width="124" height="22" rx="9" fill="#ffffff" opacity="0.22"/>
+        <rect x="52" y="58" width="152" height="24" rx="10" fill="#ffffff" opacity="0.34"/>
+        <!-- Two frosted white-glass side-by-side panes -->
+        <rect x="42" y="72" width="80" height="134" rx="15" fill="#ffffff" opacity="0.93"/>
+        <rect x="134" y="72" width="80" height="134" rx="15" fill="#ffffff" opacity="0.93"/>
+        <!-- Left pane lines (coral deleted) -->
+        <rect x="56" y="96" width="46" height="9" rx="4.5" fill="#cbd5e1"/>
+        <rect x="56" y="116" width="52" height="12" rx="5" fill="#ef4444"/>
+        <rect x="56" y="137" width="40" height="12" rx="5" fill="#fca5a5"/>
+        <rect x="56" y="159" width="48" height="9" rx="4.5" fill="#cbd5e1"/>
+        <rect x="56" y="177" width="34" height="9" rx="4.5" fill="#e2e8f0"/>
+        <!-- Right pane lines (emerald added) -->
+        <rect x="148" y="96" width="46" height="9" rx="4.5" fill="#cbd5e1"/>
+        <rect x="148" y="116" width="52" height="12" rx="5" fill="#22c55e"/>
+        <rect x="148" y="137" width="48" height="12" rx="5" fill="#22c55e"/>
+        <rect x="148" y="158" width="38" height="12" rx="5" fill="#86efac"/>
+        <rect x="148" y="179" width="44" height="9" rx="4.5" fill="#cbd5e1"/>
+      </svg>
+      <div class="mini-col">
+        <div class="dock-pill">
+          <div class="icon-md" data-clone="svg-d"></div>
+          <div class="icon-sm" data-clone="svg-d"></div>
+        </div>
+        <span class="size-hint">Dock 40px / Bar 22px</span>
+      </div>
+    </div>
+    <div class="desc">ONES 品牌钴蓝渐变底 + 纯白双栏对照面板，在一排深色开发工具 Dock 图标里最跳脱醒目。</div>
+  </div>
+</div>
+
+<!-- Simulated macOS Dock Comparison -->
+<div class="dock-bar-wrap">
+  <div class="dock-label">
+    <strong>macOS Dock 实际比例对比</strong>
+    选定后可直接导出 1024px PNG + .icns 写入应用包和窗口图标
+  </div>
+  <div class="macos-dock">
+    <div class="dock-item"><div class="dock-slot" data-clone="svg-a"></div><span>A</span></div>
+    <div class="dock-item"><div class="dock-slot" data-clone="svg-b"></div><span>B</span></div>
+    <div class="dock-item"><div class="dock-slot" data-clone="svg-c"></div><span>C</span></div>
+    <div class="dock-item"><div class="dock-slot" data-clone="svg-d"></div><span>D</span></div>
+  </div>
+</div>
+
+<script>
+document.querySelectorAll('[data-clone]').forEach((slot, idx) => {
+  const src = document.getElementById(slot.dataset.clone);
+  if (!src) return;
+  const clone = src.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.setAttribute('class', '');
+  clone.style.width = '100%';
+  clone.style.height = '100%';
+  clone.style.display = 'block';
+  // Rewrite local def IDs so each clone resolves gradients/clips cleanly
+  let html = clone.outerHTML;
+  html = html.replace(/id="([a-z]-[a-z0-9]+)"/g, `id="$1-c${idx}"`);
+  html = html.replace(/url\(#([a-z]-[a-z0-9]+)\)/g, `url(#$1-c${idx})`);
+  slot.innerHTML = html;
+});
+</script>
+
+</body>
+</html>

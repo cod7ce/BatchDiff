@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BatchDiff · ONES — Island UI Design</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif);
+    color: var(--foreground, #e6e9f2);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Outer macOS recessed window shell (Island canvas) */
+  .window-shell {
+    width: 100%;
+    height: 586px;
+    background: #0d0f14;
+    color: #d8dce8;
+    border-radius: 14px;
+    border: 1px solid #262b38;
+    box-shadow: 0 22px 56px rgba(0, 0, 0, 0.56), 0 0 0 0.5px rgba(255, 255, 255, 0.06) inset;
+    display: flex;
+    overflow: hidden;
+    font-size: 12px;
+    user-select: none;
+    position: relative;
+  }
+
+  /* Left Recessed Sidebar (sits directly on the matte #0d0f14 canvas) */
+  .sidebar-canvas {
+    width: 196px;
+    min-width: 196px;
+    height: 100%;
+    background: #0d0f14;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.18s ease, min-width 0.18s ease, opacity 0.15s ease;
+  }
+  .window-shell.sidebar-collapsed .sidebar-canvas {
+    width: 0;
+    min-width: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Top row inside left canvas: macOS traffic lights + right-aligned sidebar toggle */
+  .sb-top {
+    height: 44px;
+    padding: 0 8px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .tl { width: 11px; height: 11px; border-radius: 50%; }
+  .tl-r { background: #ff5f57; }
+  .tl-y { background: #febc2e; }
+  .tl-g { background: #28c840; }
+
+  .sb-toggle {
+    width: 26px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #8b94ab;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+  }
+  .sb-toggle:hover {
+    background: #1b1f2b;
+    border-color: #2b3142;
+    color: #eef1f8;
+  }
+
+  .sb-controls {
+    padding: 2px 8px 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sb-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+  .sb-head-title {
+    font-weight: 600;
+    color: #dfe4f0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .sb-count {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    color: #7c859d;
+  }
+  .stat-inline {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    display: inline-flex;
+    gap: 4px;
+  }
+  .c-add { color: #4ac26b; }
+  .c-del { color: #f47067; }
+  .c-mod { color: #e2b340; }
+  .c-unt { color: #56d364; }
+
+  .search-box {
+    height: 26px;
+    border-radius: 7px;
+    background: #141720;
+    border: 1px solid #222634;
+    padding: 0 7px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .search-box input {
+    border: none;
+    outline: none;
+    background: transparent;
+    color: #e4e8f3;
+    font-size: 11px;
+    width: 100%;
+    font-family: inherit;
+  }
+  .search-box input::placeholder { color: #5b647a; }
+  .kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9px;
+    color: #737c94;
+    background: #1c202c;
+    border: 1px solid #2b3042;
+    border-radius: 3.5px;
+    padding: 0 3.5px;
+    line-height: 14px;
+    flex-shrink: 0;
+  }
+
+  .chip-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .chips-left { display: flex; gap: 4px; }
+  .chip {
+    font-size: 10px;
+    padding: 1.5px 6px;
+    border-radius: 5px;
+    border: 1px solid #222634;
+    background: #141720;
+    color: #848da3;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .chip.active {
+    background: #1f2e4a;
+    border-color: #355080;
+    color: #9cc2ff;
+  }
+  .fold-btn {
+    border: none;
+    background: transparent;
+    color: #656e85;
+    font-size: 10px;
+    cursor: pointer;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .fold-btn:hover { background: #1a1e2a; color: #c8cfe0; }
+
+  /* Full-width clickable tree rows */
+  .tree {
+    flex: 1;
+    overflow-y: auto;
+    padding: 2px 6px 10px 6px;
+  }
+  .tree::-webkit-scrollbar { width: 4px; }
+  .tree::-webkit-scrollbar-thumb { background: #262b3a; border-radius: 4px; }
+
+  .t-row {
+    width: 100%;
+    height: 25px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    padding-right: 7px;
+    font-size: 11px;
+    position: relative;
+  }
+  .t-row:hover { background: #171a24; }
+  .t-repo {
+    padding-left: 6px;
+    color: #e4e8f4;
+    font-weight: 600;
+    margin-top: 2px;
+  }
+  .t-dir {
+    color: #848da4;
+    font-size: 10.5px;
+  }
+  .t-file {
+    color: #bec5d6;
+  }
+  .t-file.selected {
+    background: #1f2b42;
+    color: #f3f6fc;
+  }
+  .t-file.selected::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 4px;
+    bottom: 4px;
+    width: 2.5px;
+    border-radius: 2px;
+    background: #4c8dff;
+  }
+  .t-file.reviewed .t-name {
+    color: #5c657c;
+    text-decoration: line-through;
+  }
+  .chev {
+    width: 11px;
+    font-size: 9px;
+    color: #636c82;
+    text-align: center;
+    flex-shrink: 0;
+  }
+  .t-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pill-cnt {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: #1b1f2c;
+    color: #8d96ad;
+    flex-shrink: 0;
+  }
+  .dir-cnt {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    color: #5b647a;
+    flex-shrink: 0;
+  }
+  .rev-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 1.2px solid #41495f;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8px;
+    flex-shrink: 0;
+    color: transparent;
+  }
+  .t-file.reviewed .rev-dot {
+    background: #238636;
+    border-color: #3fb950;
+    color: #fff;
+  }
+  .st-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    width: 10px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  /* =========================================================
+     RIGHT MAIN ISLAND (Floating Elevated Card Container)
+     Contains: Tab Bar + File Header + Diff Subbar + Diff + Status Bar!
+     ========================================================= */
+  .island-wrap {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 8px 8px 8px 4px;
+    display: flex;
+    transition: padding-left 0.18s ease;
+  }
+  .window-shell.sidebar-collapsed .island-wrap {
+    padding-left: 8px;
+  }
+
+  .main-island {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    background: #161821;
+    border: 1px solid #282d3d;
+    border-radius: 11px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* 1. Island Header: Tab Bar + Controls (INSIDE the main island!) */
+  .island-tabbar {
+    height: 36px;
+    background: #1a1d28;
+    border-bottom: 1px solid #262b3a;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .tabbar-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  /* Only shown inside island when sidebar is collapsed */
+  .collapsed-chrome {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    margin-right: 4px;
+    flex-shrink: 0;
+  }
+  .window-shell.sidebar-collapsed .collapsed-chrome {
+    display: flex;
+  }
+  .v-sep {
+    width: 1px;
+    height: 15px;
+    background: #2f3548;
+  }
+
+  .tab-pill {
+    height: 25px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #8c95ab;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    max-width: 150px;
+  }
+  .tab-pill:hover { background: #222634; color: #dde2ef; }
+  .tab-pill.active {
+    background: #252a3a;
+    border-color: #363d54;
+    color: #f0f3fa;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+  .t-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4ac26b;
+    flex-shrink: 0;
+  }
+  .t-diamond {
+    font-size: 9.5px;
+    color: #8cb4ff;
+    flex-shrink: 0;
+  }
+  .t-meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9px;
+    color: #707991;
+  }
+  .t-close {
+    font-size: 11px;
+    color: #656e85;
+    padding: 0 2px;
+    border-radius: 3px;
+  }
+  .t-close:hover { background: #32384c; color: #fff; }
+
+  .new-tab-btn {
+    width: 23px;
+    height: 23px;
+    border-radius: 6px;
+    border: 1px solid #2b3042;
+    background: transparent;
+    color: #8c95ab;
+    font-size: 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .new-tab-btn:hover { background: #252a3a; color: #fff; }
+
+  .tabbar-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .seg {
+    display: inline-flex;
+    background: #12141c;
+    border: 1px solid #252a38;
+    border-radius: 6px;
+    padding: 2px;
+    gap: 1px;
+  }
+  .seg-btn {
+    height: 19px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #8690a6;
+    font-size: 10px;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg-btn.active {
+    background: #282e40;
+    color: #f0f3fa;
+    font-weight: 500;
+  }
+  .prog-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    color: #8c95ab;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .prog-bar {
+    width: 28px;
+    height: 4px;
+    background: #262b3a;
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #4c8dff, #3fb950);
+    border-radius: 99px;
+  }
+
+  /* 2. File Context Header inside Main Island */
+  .file-header {
+    height: 33px;
+    padding: 0 10px;
+    background: #161821;
+    border-bottom: 1px solid #232735;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .fh-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .fh-repo {
+    font-size: 10px;
+    font-weight: 600;
+    color: #8cb4ff;
+    background: rgba(76, 141, 255, 0.13);
+    border: 1px solid rgba(76, 141, 255, 0.25);
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .fh-dir {
+    font-size: 10.5px;
+    color: #778099;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fh-file {
+    font-size: 11px;
+    font-weight: 600;
+    color: #eef1f8;
+    white-space: nowrap;
+  }
+  .fh-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .mini-btn {
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid #2d3346;
+    background: #1f2330;
+    color: #c2c8d8;
+    font-size: 10px;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .mini-btn:hover { background: #272c3c; color: #fff; }
+  .mini-btn.done {
+    background: rgba(46, 160, 67, 0.2);
+    border-color: rgba(63, 185, 80, 0.5);
+    color: #56d364;
+  }
+
+  /* 3. Split Subbar inside Main Island */
+  .diff-subbar {
+    height: 22px;
+    background: #13151d;
+    border-bottom: 1px solid #222634;
+    display: grid;
+    grid-template-columns: 1fr 1fr 10px;
+    font-size: 9.5px;
+    color: #778099;
+    flex-shrink: 0;
+  }
+  .diff-subbar.unified { grid-template-columns: 1fr 10px; }
+  .sub-cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    border-right: 1px solid #222634;
+  }
+  .sub-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: #1e2230;
+    color: #8f98ae;
+  }
+  .sub-tag.wt {
+    background: rgba(63, 185, 80, 0.14);
+    color: #56d364;
+  }
+
+  /* 4. Diff Body + Minimap */
+  .diff-viewport {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+    background: #161821;
+  }
+  .diff-scroll {
+    flex: 1;
+    overflow-y: auto;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 9.5px;
+    line-height: 17px;
+  }
+  .hunk-bar {
+    background: rgba(56, 139, 253, 0.11);
+    border-top: 1px solid rgba(56, 139, 253, 0.2);
+    border-bottom: 1px solid rgba(56, 139, 253, 0.16);
+    color: #79b8ff;
+    padding: 2px 10px;
+    font-size: 9.5px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .split-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .side-cell {
+    display: grid;
+    grid-template-columns: 24px 11px 1fr;
+    min-width: 0;
+    border-right: 1px solid #222634;
+  }
+  .side-cell:last-child { border-right: none; }
+  .ln {
+    text-align: right;
+    padding-right: 5px;
+    color: #4d556a;
+    font-size: 9px;
+    background: rgba(0, 0, 0, 0.14);
+  }
+  .sig { text-align: center; font-weight: 700; }
+  .code { padding: 0 6px 0 2px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+
+  .cell-del { background: rgba(248, 81, 73, 0.14); }
+  .cell-del .ln { background: rgba(248, 81, 73, 0.18); color: #d67a75; }
+  .cell-del .sig { color: #f47067; }
+  .cell-add { background: rgba(46, 160, 67, 0.15); }
+  .cell-add .ln { background: rgba(46, 160, 67, 0.20); color: #67bd79; }
+  .cell-add .sig { color: #4ac26b; }
+  .cell-empty { background: #12141b; }
+  .hl-del { background: rgba(248, 81, 73, 0.34); border-radius: 2px; }
+  .hl-add { background: rgba(63, 185, 80, 0.34); border-radius: 2px; }
+
+  .uni-row { display: grid; grid-template-columns: 26px 26px 14px 1fr; }
+
+  .kw { color: #c678dd; }
+  .fn { color: #61afef; }
+  .ty { color: #e5c07b; }
+  .str { color: #98c379; }
+  .cm { color: #5c667d; font-style: italic; }
+  .num { color: #d19a66; }
+
+  .minimap {
+    width: 10px;
+    background: #12141b;
+    border-left: 1px solid #222634;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .mm-vp {
+    position: absolute;
+    left: 0; right: 0; top: 8px; height: 110px;
+    background: rgba(255, 255, 255, 0.06);
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .mm-m { position: absolute; left: 2px; right: 2px; height: 4px; border-radius: 1px; }
+
+  /* 5. Island Footer Status Bar (INSIDE the main island!) */
+  .island-statusbar {
+    height: 24px;
+    background: #13151d;
+    border-top: 1px solid #232735;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 9.5px;
+    color: #747d94;
+    flex-shrink: 0;
+  }
+  .st-group { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+  .live-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: #3fb950;
+    display: inline-block; margin-right: 4px;
+  }
+
+  /* Bottom 3 design notes */
+  .notes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .note {
+    background: var(--card, #181b24);
+    border: 1px solid var(--border, #282d3d);
+    border-radius: var(--radius, 8px);
+    padding: 10px 12px;
+  }
+  .note b {
+    display: block;
+    font-size: 11px;
+    color: var(--foreground, #eef1f8);
+    margin-bottom: 3px;
+  }
+  .note span {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #8e97ad);
+    line-height: 1.45;
+  }
+</style>
+</head>
+<body>
+
+<div class="window-shell" id="shell">
+  <!-- LEFT RECESSED SIDEBAR CANVAS -->
+  <aside class="sidebar-canvas">
+    <div class="sb-top">
+      <div class="traffic-lights">
+        <span class="tl tl-r"></span>
+        <span class="tl tl-y"></span>
+        <span class="tl tl-g"></span>
+      </div>
+      <!-- Sidebar toggle right-aligned against the Island moat -->
+      <button class="sb-toggle" id="btn-sb-open" title="收起侧边栏">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+          <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="sb-controls">
+      <div class="sb-head-row">
+        <span class="sb-head-title">Changed Files <span class="sb-count" id="sb-cnt">29</span></span>
+        <span class="stat-inline"><span class="c-add">+5665</span><span class="c-del">-975</span></span>
+      </div>
+      <div class="seg" style="width:100%;display:grid;grid-template-columns:1fr 1fr auto">
+        <button class="seg-btn active">Unstaged 29</button>
+        <button class="seg-btn">Untracked 11</button>
+        <button class="seg-btn">All</button>
+      </div>
+      <div class="search-box">
+        <span style="color:#5b647a;font-size:11px">⌕</span>
+        <input type="text" placeholder="Filter repo or file..." />
+        <span class="kbd">⌘K</span>
+      </div>
+      <div class="chip-row">
+        <div class="chips-left">
+          <button class="chip active">Dirty only</button>
+          <button class="chip">Unreviewed</button>
+        </div>
+        <button class="fold-btn">Fold</button>
+      </div>
+    </div>
+
+    <div class="tree" id="tree"></div>
+  </aside>
+
+  <!-- RIGHT MAIN FLOATING ISLAND (Tab Bar + Diff + Status Bar ALL inside!) -->
+  <div class="island-wrap">
+    <main class="main-island">
+      <!-- Integrated Tab Bar (top of Main Island) -->
+      <header class="island-tabbar">
+        <div class="tabbar-left">
+          <!-- Appears only when sidebar is collapsed -->
+          <div class="collapsed-chrome">
+            <div class="traffic-lights">
+              <span class="tl tl-r"></span>
+              <span class="tl tl-y"></span>
+              <span class="tl tl-g"></span>
+            </div>
+            <button class="sb-toggle" id="btn-sb-closed" title="展开侧边栏">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+                <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+              </svg>
+            </button>
+            <div class="v-sep"></div>
+          </div>
+
+          <div class="tab-pill active" data-tab="p5056">
+            <span class="t-dot"></span>
+            <span>p5056</span>
+            <span class="t-meta">4/10</span>
+            <span class="t-close">×</span>
+          </div>
+          <div class="tab-pill" data-tab="core">
+            <span class="t-diamond">◈</span>
+            <span>ONES 核心</span>
+            <span class="t-meta">3/5</span>
+            <span class="t-close">×</span>
+          </div>
+          <button class="new-tab-btn" title="New Tab / Custom Group (⌘T)">+</button>
+        </div>
+
+        <div class="tabbar-right">
+          <div class="prog-wrap">
+            <div class="prog-bar"><div class="prog-fill" id="prog-fill" style="width:38%"></div></div>
+            <span id="prog-txt">11/29</span>
+          </div>
+          <div class="seg" id="mode-seg">
+            <button class="seg-btn active" data-mode="split">Split</button>
+            <button class="seg-btn" data-mode="unified">Unified</button>
+          </div>
+          <button class="mini-btn" style="height:22px">AI Notes</button>
+        </div>
+      </header>
+
+      <!-- File Header (inside Main Island) -->
+      <div class="file-header">
+        <div class="fh-left">
+          <span class="fh-repo" id="fh-repo">ones-project-api</span>
+          <span class="fh-dir" id="fh-dir">app/workitem/provider/deliverable/</span>
+          <span class="fh-file" id="fh-file">resource.go</span>
+          <span class="stat-inline" id="fh-stat"><span class="c-add">+68</span><span class="c-del">-30</span></span>
+        </div>
+        <div class="fh-right">
+          <button class="mini-btn" id="btn-rev">○ Reviewed</button>
+          <button class="mini-btn">‹ 2/5 ›</button>
+        </div>
+      </div>
+
+      <!-- Diff Subbar -->
+      <div class="diff-subbar" id="subbar">
+        <div class="sub-cell"><span>HEAD (P5056)</span><span class="sub-tag">Read-only</span></div>
+        <div class="sub-cell" style="border-right:none"><span>Working Tree</span><span class="sub-tag wt">Unstaged</span></div>
+        <div></div>
+      </div>
+
+      <!-- Diff Viewport + Minimap -->
+      <div class="diff-viewport">
+        <div class="diff-scroll" id="diff-body"></div>
+        <div class="minimap">
+          <div class="mm-vp"></div>
+          <div class="mm-m" style="top:14%;background:#f47067"></div>
+          <div class="mm-m" style="top:24%;background:#3fb950"></div>
+          <div class="mm-m" style="top:30%;background:#3fb950"></div>
+          <div class="mm-m" style="top:54%;background:#3fb950"></div>
+          <div class="mm-m" style="top:78%;background:#3fb950"></div>
+        </div>
+      </div>
+
+      <!-- Integrated Footer Status Bar (bottom of Main Island!) -->
+      <footer class="island-statusbar">
+        <div class="st-group">
+          <span id="st-source"><span class="live-dot"></span>~/.t3/worktrees/*/p5056</span>
+          <span>FSEvents live</span>
+        </div>
+        <div class="st-group">
+          <span>⌘T Tab/Group</span>
+          <span>J/K Files</span>
+          <span>R Reviewed</span>
+          <span>S Split</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<div class="notes">
+  <div class="note">
+    <b>1. Recessed Canvas + Floating Island</b>
+    <span>左侧仓库树沉入深色窗口底座（红绿灯与侧栏按钮自然贴合），右侧主框体以 11px 圆角卡片浮起，层次分明。</span>
+  </div>
+  <div class="note">
+    <b>2. Tab 栏与状态栏全收进主框体</b>
+    <span>顶部 Tab 栏与底部状态栏都是主岛屿的上下沿，切换迭代/分组就像切换主卡片，不再横贯割裂侧边栏。</span>
+  </div>
+  <div class="note">
+    <b>3. 可点击试玩收起效果</b>
+    <span>点侧栏右上角的收起图标可预览侧栏隐藏后红绿灯与 Tab 栏自动融合进主框体的效果，也可切换 Tab / Split。</span>
+  </div>
+</div>
+
+<script>
+const ROWS_GO = [
+  { t: 'ctx', ol: 38, nl: 38, o: '<span class="cm">// RenderName resolves i18n keys</span>', n: '<span class="cm">// RenderName resolves i18n keys</span>' },
+  { t: 'ctx', ol: 39, nl: 39, o: '<span class="kw">func</span> <span class="fn">RenderName</span>(ctx <span class="ty">Ctx</span>, s <span class="ty">string</span>) <span class="ty">string</span> {', n: '<span class="kw">func</span> <span class="fn">RenderName</span>(ctx <span class="ty">Ctx</span>, s <span class="ty">string</span>) <span class="ty">string</span> {' },
+  { t: 'mod', ol: 40, nl: 40, o: '  <span class="kw">if</span> !<span class="fn">hasToken</span>(s) {', n: '  <span class="kw">if</span> !<span class="fn">hasToken</span>(s) || <span class="hl-add">s == ""</span> {' },
+  { t: 'ctx', ol: 41, nl: 41, o: '    <span class="kw">return</span> s', n: '    <span class="kw">return</span> s' },
+  { t: 'ctx', ol: 42, nl: 42, o: '  }', n: '  }' },
+  { t: 'del', ol: 43, o: '  lang := <span class="fn">getLang</span>(ctx)' },
+  { t: 'del', ol: 44, o: '  <span class="kw">return</span> <span class="fn">translateRaw</span>(lang, s)' },
+  { t: 'add', nl: 43, n: '  tags := <span class="fn">activeLangTags</span>(ctx)' },
+  { t: 'add', nl: 44, n: '  <span class="kw">if</span> <span class="fn">len</span>(tags) == <span class="num">0</span> {' },
+  { t: 'add', nl: 45, n: '    tags = []<span class="ty">Tag</span>{lang.<span class="ty">Chinese</span>}' },
+  { t: 'add', nl: 46, n: '  }' },
+  { t: 'add', nl: 47, n: '  <span class="kw">return</span> <span class="fn">renderTags</span>(tags, s)' },
+  { t: 'ctx', ol: 45, nl: 48, o: '}', n: '}' },
+  { t: 'ctx', ol: 46, nl: 49, o: '', n: '' },
+  { t: 'ctx', ol: 47, nl: 50, o: '<span class="kw">func</span> <span class="fn">langTag</span>(code <span class="ty">string</span>) <span class="ty">Tag</span> {', n: '<span class="kw">func</span> <span class="fn">langTag</span>(code <span class="ty">string</span>) <span class="ty">Tag</span> {' },
+  { t: 'mod', ol: 48, nl: 51, o: '  <span class="kw">switch</span> <span class="hl-del">code</span> {', n: '  <span class="kw">switch</span> <span class="hl-add">strings.ToLower(code)</span> {' },
+  { t: 'ctx', ol: 49, nl: 52, o: '  <span class="kw">case</span> <span class="str">"en"</span>: <span class="kw">return</span> lang.<span class="ty">English</span>', n: '  <span class="kw">case</span> <span class="str">"en"</span>: <span class="kw">return</span> lang.<span class="ty">English</span>' },
+  { t: 'add', nl: 53, n: '  <span class="kw">case</span> <span class="str">"ja"</span>: <span class="kw">return</span> lang.<span class="ty">Japanese</span>' },
+  { t: 'add', nl: 54, n: '  <span class="kw">case</span> <span class="str">"de"</span>: <span class="kw">return</span> lang.<span class="ty">German</span>' },
+  { t: 'ctx', ol: 50, nl: 55, o: '  <span class="kw">default</span>: <span class="kw">return</span> lang.<span class="ty">Chinese</span>', n: '  <span class="kw">default</span>: <span class="kw">return</span> lang.<span class="ty">Chinese</span>' },
+  { t: 'ctx', ol: 51, nl: 56, o: '  }', n: '  }' },
+  { t: 'ctx', ol: 52, nl: 57, o: '}', n: '}' }
+];
+
+let mode = 'split';
+let reviewed = false;
+let activeTab = 'p5056';
+let dirClosed = false;
+
+function renderTree() {
+  const tree = document.getElementById('tree');
+  if (activeTab === 'p5056') {
+    tree.innerHTML = `
+      <div class="t-row t-repo"><span class="chev">▾</span><span class="t-name">ones-project-api</span><span class="pill-cnt">13</span></div>
+      <div class="t-row t-dir" style="padding-left:16px"><span class="chev">▾</span><span class="t-name">app</span><span class="dir-cnt">13</span></div>
+      <div class="t-row t-dir" style="padding-left:26px" id="toggle-dir"><span class="chev">${dirClosed ? '▸' : '▾'}</span><span class="t-name">workitem/deliverable</span><span class="dir-cnt">3</span></div>
+      ${dirClosed ? '' : `
+        <div class="t-row t-file reviewed" style="padding-left:34px"><span class="rev-dot">✓</span><span class="t-name">copy.go</span><span class="c-add" style="font-size:9px;font-family:monospace">+21</span><span class="st-tag c-mod">M</span></div>
+        <div class="t-row t-file selected ${reviewed ? 'reviewed' : ''}" style="padding-left:34px"><span class="rev-dot">${reviewed ? '✓' : ''}</span><span class="t-name">resource.go</span><span class="c-add" style="font-size:9px;font-family:monospace">+68</span><span class="st-tag c-mod">M</span></div>
+        <div class="t-row t-file" style="padding-left:34px"><span class="rev-dot"></span><span class="t-name">resource_i18n.go</span><span class="c-add" style="font-size:9px;font-family:monospace">+151</span><span class="st-tag c-unt">?</span></div>
+      `}
+      <div class="t-row t-dir" style="padding-left:26px"><span class="chev">▸</span><span class="t-name">ppm/deliverablemig...</span><span class="dir-cnt">8</span></div>
+      <div class="t-row t-dir" style="padding-left:26px"><span class="chev">▸</span><span class="t-name">server/router</span><span class="dir-cnt">1</span></div>
+      <div class="t-row t-repo"><span class="chev">▾</span><span class="t-name">ppm</span><span class="pill-cnt">16</span></div>
+      <div class="t-row t-dir" style="padding-left:16px"><span class="chev">▾</span><span class="t-name">backend/src</span><span class="dir-cnt">6</span></div>
+      <div class="t-row t-file" style="padding-left:26px"><span class="rev-dot"></span><span class="t-name">deliverable.ts</span><span class="c-add" style="font-size:9px;font-family:monospace">+29</span><span class="st-tag c-mod">M</span></div>
+      <div class="t-row t-file" style="padding-left:26px"><span class="rev-dot"></span><span class="t-name">migration.ts</span><span class="c-add" style="font-size:9px;font-family:monospace">+140</span><span class="st-tag c-unt">?</span></div>
+      <div class="t-row t-repo"><span class="chev">▸</span><span class="t-name">bang-api</span><span class="pill-cnt">1</span></div>
+      <div class="t-row t-repo"><span class="chev">▸</span><span class="t-name">ones-migration</span><span class="pill-cnt">1</span></div>
+    `;
+    const td = document.getElementById('toggle-dir');
+    if (td) td.onclick = () => { dirClosed = !dirClosed; renderTree(); };
+  } else {
+    tree.innerHTML = `
+      <div class="t-row t-repo"><span class="chev">▾</span><span class="t-name">ones-core</span><span class="pill-cnt">4</span></div>
+      <div class="t-row t-file selected" style="padding-left:20px"><span class="rev-dot"></span><span class="t-name">permission.go</span><span class="c-add" style="font-size:9px;font-family:monospace">+42</span><span class="st-tag c-mod">M</span></div>
+      <div class="t-row t-repo"><span class="chev">▾</span><span class="t-name">ones-project-web</span><span class="pill-cnt">5</span></div>
+      <div class="t-row t-file" style="padding-left:20px"><span class="rev-dot"></span><span class="t-name">DeliverableList.tsx</span><span class="c-add" style="font-size:9px;font-family:monospace">+88</span><span class="st-tag c-mod">M</span></div>
+      <div class="t-row t-repo"><span class="chev">▸</span><span class="t-name">audit-log-sync</span><span class="pill-cnt">2</span></div>
+    `;
+  }
+}
+
+function renderDiff() {
+  const sub = document.getElementById('subbar');
+  const body = document.getElementById('diff-body');
+  let h = '<div class="hunk-bar"><span>@@ -38,15 +38,20 @@ func RenderName(ctx, raw)</span><span style="color:#7d869e">↕ Expand context</span></div>';
+  if (mode === 'split') {
+    sub.className = 'diff-subbar';
+    sub.innerHTML = '<div class="sub-cell"><span>HEAD (P5056)</span><span class="sub-tag">Read-only</span></div><div class="sub-cell" style="border-right:none"><span>Working Tree</span><span class="sub-tag wt">Unstaged</span></div><div></div>';
+    ROWS_GO.forEach(r => {
+      const lc = r.t === 'del' || r.t === 'mod' ? 'cell-del' : r.t === 'add' ? 'cell-empty' : '';
+      const rc = r.t === 'add' || r.t === 'mod' ? 'cell-add' : r.t === 'del' ? 'cell-empty' : '';
+      h += `<div class="split-row">
+        <div class="side-cell ${lc}"><span class="ln">${r.ol ?? ''}</span><span class="sig">${r.t === 'del' || r.t === 'mod' ? '-' : ''}</span><span class="code">${r.o ?? ''}</span></div>
+        <div class="side-cell ${rc}"><span class="ln">${r.nl ?? ''}</span><span class="sig">${r.t === 'add' || r.t === 'mod' ? '+' : ''}</span><span class="code">${r.n ?? ''}</span></div>
+      </div>`;
+    });
+  } else {
+    sub.className = 'diff-subbar unified';
+    sub.innerHTML = '<div class="sub-cell" style="border-right:none"><span>HEAD (P5056) → Working Tree</span><span class="sub-tag wt">Unified</span></div><div></div>';
+    ROWS_GO.forEach(r => {
+      if (r.t === 'ctx') h += `<div class="uni-row"><span class="ln">${r.ol}</span><span class="ln">${r.nl}</span><span class="sig"></span><span class="code">${r.o}</span></div>`;
+      if (r.t === 'del' || r.t === 'mod') h += `<div class="uni-row cell-del"><span class="ln">${r.ol}</span><span class="ln"></span><span class="sig">-</span><span class="code">${r.o}</span></div>`;
+      if (r.t === 'add' || r.t === 'mod') h += `<div class="uni-row cell-add"><span class="ln"></span><span class="ln">${r.nl}</span><span class="sig">+</span><span class="code">${r.n}</span></div>`;
+    });
+  }
+  body.innerHTML = h;
+}
+
+const toggleSb = () => document.getElementById('shell').classList.toggle('sidebar-collapsed');
+document.getElementById('btn-sb-open').onclick = toggleSb;
+document.getElementById('btn-sb-closed').onclick = toggleSb;
+
+document.querySelectorAll('#mode-seg .seg-btn').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#mode-seg .seg-btn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    mode = b.dataset.mode;
+    renderDiff();
+  };
+});
+
+document.querySelectorAll('.tab-pill').forEach(t => {
+  t.onclick = () => {
+    document.querySelectorAll('.tab-pill').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    activeTab = t.dataset.tab;
+    document.getElementById('st-source').innerHTML = activeTab === 'p5056'
+      ? '<span class="live-dot"></span>~/.t3/worktrees/*/p5056'
+      : '<span class="live-dot"></span>Group · ONES 核心 (~/Workspace)';
+    renderTree();
+  };
+});
+
+document.getElementById('btn-rev').onclick = function () {
+  reviewed = !reviewed;
+  this.className = 'mini-btn' + (reviewed ? ' done' : '');
+  this.textContent = reviewed ? '✓ Reviewed' : '○ Reviewed';
+  document.getElementById('prog-txt').textContent = reviewed ? '12/29' : '11/29';
+  document.getElementById('prog-fill').style.width = reviewed ? '41%' : '38%';
+  renderTree();
+};
+
+renderTree();
+renderDiff();
+</script>
+</body>
+</html>

@@ -1,0 +1,303 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::git::{run_git, split_rel_path};
+use crate::model::{ChangedFile, FileKey, FileStatus, WorktreeRepo};
+
+const MAX_UNTRACKED_COUNT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Inspect a single worktree repository: branch, status entries, and line stats.
+pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> WorktreeRepo {
+    let status_out = match run_git(
+        &path,
+        &["status", "--porcelain=v2", "--branch", "-uall", "-z"],
+    ) {
+        Ok(out) if out.status.success() => out.stdout,
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return WorktreeRepo {
+                repo_name,
+                worktree_name,
+                path,
+                branch: "?".to_string(),
+                files: Vec::new(),
+                error: Some(if err.is_empty() {
+                    "git status failed".to_string()
+                } else {
+                    err
+                }),
+            };
+        }
+        Err(e) => {
+            return WorktreeRepo {
+                repo_name,
+                worktree_name,
+                path,
+                branch: "?".to_string(),
+                files: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let (branch, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
+
+    // Fetch numstat for unstaged and staged diffs so the sidebar shows accurate +add -del badges.
+    if !files.is_empty() {
+        let unstaged_stats = read_numstat(&path, &["diff", "--numstat", "-z"]);
+        let staged_stats = read_numstat(&path, &["diff", "--cached", "--numstat", "-z"]);
+
+        for file in &mut files {
+            if file.is_untracked {
+                file.additions = count_untracked_lines(&path.join(&file.key.rel_path));
+                file.deletions = 0;
+            } else {
+                let (ua, ud) = unstaged_stats
+                    .get(&file.key.rel_path)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let (sa, sd) = staged_stats
+                    .get(&file.key.rel_path)
+                    .copied()
+                    .unwrap_or((0, 0));
+                if file.is_unstaged {
+                    file.additions = ua;
+                    file.deletions = ud;
+                } else {
+                    file.additions = sa;
+                    file.deletions = sd;
+                }
+            }
+        }
+    }
+
+    // Sort files by directory then filename for clean tree grouping.
+    files.sort_by(|a, b| {
+        a.dir
+            .cmp(&b.dir)
+            .then_with(|| a.file_name.cmp(&b.file_name))
+    });
+
+    WorktreeRepo {
+        repo_name,
+        worktree_name,
+        path,
+        branch,
+        files,
+        error: None,
+    }
+}
+
+/// Parse `git status --porcelain=v2 --branch -uall -z` output.
+pub fn parse_porcelain_v2_z(
+    bytes: &[u8],
+    repo_name: &str,
+    repo_path: &Path,
+) -> (String, Vec<ChangedFile>) {
+    let mut branch = "HEAD".to_string();
+    let mut files = Vec::new();
+    let mut parts = bytes.split(|&b| b == 0);
+
+    while let Some(rec) = parts.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(rec);
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            branch = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("1 ") {
+            // Format: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+            let mut fields = rest.splitn(8, ' ');
+            let Some(xy) = fields.next() else { continue };
+            for _ in 0..6 {
+                let _ = fields.next();
+            }
+            let Some(path_str) = fields.next() else {
+                continue;
+            };
+            push_tracked_entry(&mut files, repo_name, repo_path, xy, path_str, None);
+        } else if let Some(rest) = line.strip_prefix("2 ") {
+            // Format: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>\0
+            let mut fields = rest.splitn(9, ' ');
+            let Some(xy) = fields.next() else { continue };
+            for _ in 0..7 {
+                let _ = fields.next();
+            }
+            let Some(path_str) = fields.next() else {
+                continue;
+            };
+            let orig_path = parts.next().map(|b| String::from_utf8_lossy(b).to_string());
+            push_tracked_entry(&mut files, repo_name, repo_path, xy, path_str, orig_path);
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            // Unmerged entry: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            let mut fields = rest.splitn(10, ' ');
+            let _xy = fields.next();
+            for _ in 0..8 {
+                let _ = fields.next();
+            }
+            let Some(path_str) = fields.next() else {
+                continue;
+            };
+            let (dir, file_name) = split_rel_path(path_str);
+            files.push(ChangedFile {
+                key: FileKey::new(repo_name, path_str),
+                repo_path: repo_path.to_path_buf(),
+                dir,
+                file_name,
+                status: FileStatus::Unmerged,
+                is_staged: true,
+                is_unstaged: true,
+                is_untracked: false,
+                additions: 0,
+                deletions: 0,
+                old_path: None,
+            });
+        } else if let Some(path_str) = line.strip_prefix("? ") {
+            let (dir, file_name) = split_rel_path(path_str);
+            files.push(ChangedFile {
+                key: FileKey::new(repo_name, path_str),
+                repo_path: repo_path.to_path_buf(),
+                dir,
+                file_name,
+                status: FileStatus::Untracked,
+                is_staged: false,
+                is_unstaged: false,
+                is_untracked: true,
+                additions: 0,
+                deletions: 0,
+                old_path: None,
+            });
+        }
+    }
+
+    (branch, files)
+}
+
+fn push_tracked_entry(
+    files: &mut Vec<ChangedFile>,
+    repo_name: &str,
+    repo_path: &Path,
+    xy: &str,
+    path_str: &str,
+    old_path: Option<String>,
+) {
+    let mut chars = xy.chars();
+    let x = chars.next().unwrap_or('.');
+    let y = chars.next().unwrap_or('.');
+
+    let is_staged = x != '.';
+    let is_unstaged = y != '.';
+
+    let status = match (x, y) {
+        (_, 'D') | ('D', _) => FileStatus::Deleted,
+        ('R', _) | (_, 'R') => FileStatus::Renamed,
+        ('C', _) | (_, 'C') => FileStatus::Copied,
+        ('A', _) => FileStatus::Added,
+        _ => FileStatus::Modified,
+    };
+
+    let (dir, file_name) = split_rel_path(path_str);
+    files.push(ChangedFile {
+        key: FileKey::new(repo_name, path_str),
+        repo_path: repo_path.to_path_buf(),
+        dir,
+        file_name,
+        status,
+        is_staged,
+        is_unstaged,
+        is_untracked: false,
+        additions: 0,
+        deletions: 0,
+        old_path,
+    });
+}
+
+fn read_numstat(repo_path: &Path, args: &[&str]) -> HashMap<String, (usize, usize)> {
+    let mut map = HashMap::new();
+    let Ok(out) = run_git(repo_path, args) else {
+        return map;
+    };
+    if !out.status.success() {
+        return map;
+    }
+
+    let mut parts = out.stdout.split(|&b| b == 0);
+    while let Some(rec) = parts.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        let s = String::from_utf8_lossy(rec);
+        let mut fields = s.splitn(3, '\t');
+        let Some(add_s) = fields.next() else { continue };
+        let Some(del_s) = fields.next() else { continue };
+        let Some(path_s) = fields.next() else { continue };
+
+        let add = add_s.parse::<usize>().unwrap_or(0);
+        let del = del_s.parse::<usize>().unwrap_or(0);
+
+        if path_s.is_empty() {
+            // Rename record in `-z`: `<add>\t<del>\t\0<old>\0<new>\0`
+            let _old = parts.next();
+            if let Some(new_b) = parts.next() {
+                let new_p = String::from_utf8_lossy(new_b).to_string();
+                map.insert(new_p, (add, del));
+            }
+        } else {
+            map.insert(path_s.to_string(), (add, del));
+        }
+    }
+    map
+}
+
+fn count_untracked_lines(full_path: &Path) -> usize {
+    let Ok(meta) = fs::metadata(full_path) else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() > MAX_UNTRACKED_COUNT_BYTES {
+        return 0;
+    }
+    let Ok(bytes) = fs::read(full_path) else {
+        return 0;
+    };
+    // Quick binary check on first 8KB
+    let probe_len = bytes.len().min(8192);
+    if bytes[..probe_len].contains(&0) {
+        return 0;
+    }
+    if bytes.is_empty() {
+        return 0;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if bytes.last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_v2_with_cjk_and_untracked() {
+        let sample = concat!(
+            "# branch.oid 1ed01003\0",
+            "# branch.head P5056\0",
+            "1 .M N... 100644 100644 100644 aaa bbb app/workitem/resource.go\0",
+            "1 .D N... 100644 100644 000000 aaa bbb template/tasks_任务.yaml\0",
+            "? app/workitem/resource_i18n.go\0"
+        );
+        let (branch, files) =
+            parse_porcelain_v2_z(sample.as_bytes(), "ones-project-api", Path::new("/tmp"));
+        assert_eq!(branch, "P5056");
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].status, FileStatus::Modified);
+        assert!(files[0].is_unstaged);
+        assert_eq!(files[1].file_name, "tasks_任务.yaml");
+        assert_eq!(files[1].status, FileStatus::Deleted);
+        assert_eq!(files[2].status, FileStatus::Untracked);
+        assert!(files[2].is_untracked);
+    }
+}
