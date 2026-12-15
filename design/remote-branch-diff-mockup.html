@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BatchDiff Remote Branch Sync & Diff Proposal</title>
+<style>
+  :root {
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .top-note {
+    font-size: 12px;
+    color: var(--muted-foreground, #8b949e);
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    background: var(--secondary, rgba(128,128,128,0.1));
+  }
+
+  .mode-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground, #8b949e);
+    font-size: 11.5px;
+    font-family: var(--font-sans);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .mode-btn.active {
+    background: var(--card, rgba(255,255,255,0.12));
+    color: var(--foreground, #f0f6fc);
+    font-weight: 500;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  @media (max-width: 640px) {
+    .grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+    min-height: 22px;
+  }
+
+  .col-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--foreground, #e6edf3);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .rec-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .col-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+    white-space: nowrap;
+  }
+
+  /* BatchDiff Sidebar Surface */
+  .sidebar {
+    --sb-bg: #0b0d11;
+    --sb-border: rgba(255, 255, 255, 0.08);
+    --sb-text: #d6dde6;
+    --sb-muted: #7b8494;
+    --sb-dim: #525b6b;
+    --sb-slash: #4b5563;
+    --sb-guide: rgba(255, 255, 255, 0.09);
+    --sb-guide-active: rgba(255, 255, 255, 0.22);
+    --sb-hover: rgba(255, 255, 255, 0.055);
+    --sb-sel: rgba(255, 255, 255, 0.095);
+    --sb-pill: rgba(255, 255, 255, 0.06);
+    --sb-chip: rgba(255, 255, 255, 0.065);
+    --c-mod: #38bdf8;
+    --c-add: #2dd4bf;
+    --c-del: #f87171;
+    --c-ahead-bg: rgba(56, 189, 248, 0.14);
+    --c-ahead-bd: rgba(56, 189, 248, 0.34);
+    --c-ahead-fg: #38bdf8;
+    --c-behind-bg: rgba(245, 158, 11, 0.15);
+    --c-behind-bd: rgba(245, 158, 11, 0.38);
+    --c-behind-fg: #fbbf24;
+    --c-div-bg: rgba(251, 146, 60, 0.15);
+    --c-div-bd: rgba(251, 146, 60, 0.38);
+    --c-local-bg: rgba(167, 139, 250, 0.12);
+    --c-local-bd: rgba(167, 139, 250, 0.32);
+    --c-local-fg: #c4b5fd;
+    --c-sync-fg: #4b5563;
+    --c-dot-mod: #1f8ea8;
+    --c-dot-add: #1e9e89;
+
+    background: var(--sb-bg);
+    border: 1px solid var(--sb-border);
+    border-radius: var(--radius);
+    padding: 16px 12px;
+    color: var(--sb-text);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    user-select: none;
+  }
+
+  .wrap.light .sidebar {
+    --sb-bg: #f6f8fa;
+    --sb-border: rgba(15, 23, 42, 0.11);
+    --sb-text: #1f2937;
+    --sb-muted: #64748b;
+    --sb-dim: #94a3b8;
+    --sb-slash: #cbd5e1;
+    --sb-guide: rgba(15, 23, 42, 0.10);
+    --sb-guide-active: rgba(15, 23, 42, 0.28);
+    --sb-hover: rgba(15, 23, 42, 0.045);
+    --sb-sel: rgba(15, 23, 42, 0.085);
+    --sb-pill: rgba(15, 23, 42, 0.055);
+    --sb-chip: rgba(15, 23, 42, 0.06);
+    --c-mod: #0284c7;
+    --c-add: #0d9488;
+    --c-del: #dc2626;
+    --c-ahead-bg: rgba(2, 132, 199, 0.11);
+    --c-ahead-bd: rgba(2, 132, 199, 0.32);
+    --c-ahead-fg: #0284c7;
+    --c-behind-bg: rgba(217, 119, 6, 0.12);
+    --c-behind-bd: rgba(217, 119, 6, 0.36);
+    --c-behind-fg: #b45309;
+    --c-div-bg: rgba(234, 88, 12, 0.11);
+    --c-div-bd: rgba(234, 88, 12, 0.35);
+    --c-local-bg: rgba(124, 58, 237, 0.10);
+    --c-local-bd: rgba(124, 58, 237, 0.28);
+    --c-local-fg: #7c3aed;
+    --c-sync-fg: #94a3b8;
+    --c-dot-mod: #0284c7;
+    --c-dot-add: #0d9488;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  }
+
+  .sb-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px 8px;
+  }
+
+  .sb-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sb-text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sb-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--sb-muted);
+  }
+
+  .sb-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .fetch-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-sans);
+    font-size: 10px;
+    color: var(--sb-muted);
+    background: var(--sb-chip);
+    border: 1px solid var(--sb-border);
+    border-radius: 5px;
+    padding: 2px 6px;
+    cursor: pointer;
+  }
+
+  .fetch-btn:hover {
+    color: var(--sb-text);
+    background: var(--sb-hover);
+  }
+
+  .sb-scope {
+    display: grid;
+    gap: 2px;
+    padding: 2px;
+    background: var(--sb-pill);
+    border: 1px solid var(--sb-border);
+    border-radius: 7px;
+    margin-bottom: 10px;
+  }
+
+  .sb-scope.cols-3 { grid-template-columns: repeat(3, 1fr); }
+  .sb-scope.cols-4 { grid-template-columns: repeat(4, 1fr); }
+
+  .scope-item {
+    text-align: center;
+    font-size: 10.5px;
+    padding: 3.5px 3px;
+    border-radius: 5px;
+    color: var(--sb-muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .scope-item.active {
+    background: var(--sb-sel);
+    color: var(--sb-text);
+    font-weight: 500;
+  }
+
+  .scope-item .num {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    opacity: 0.75;
+    margin-left: 2px;
+  }
+
+  /* Tree */
+  .tree {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding-right: 6px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .row:hover {
+    background: var(--sb-hover);
+  }
+
+  .row.selected {
+    background: var(--sb-sel);
+  }
+
+  .repo-row {
+    padding-left: 4px;
+    margin-top: 6px;
+    gap: 4px;
+  }
+
+  .repo-row:first-child {
+    margin-top: 0;
+  }
+
+  .chev {
+    width: 15px;
+    height: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--sb-muted);
+    flex-shrink: 0;
+  }
+
+  .repo-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--sb-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .repo-name.clean-only-remote {
+    color: var(--sb-muted);
+  }
+
+  .branch-pill {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--sb-dim);
+    background: var(--sb-chip);
+    padding: 1px 5px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    max-width: 64px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Remote Diff Badges */
+  .ab-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    line-height: 1.3;
+    transition: transform 0.1s;
+  }
+
+  .ab-badge.clickable:hover {
+    filter: brightness(1.15);
+  }
+
+  .ab-badge.ahead {
+    background: var(--c-ahead-bg);
+    border: 1px solid var(--c-ahead-bd);
+    color: var(--c-ahead-fg);
+  }
+
+  .ab-badge.behind {
+    background: var(--c-behind-bg);
+    border: 1px solid var(--c-behind-bd);
+    color: var(--c-behind-fg);
+  }
+
+  .ab-badge.diverged {
+    background: var(--c-div-bg);
+    border: 1px solid var(--c-div-bd);
+    color: var(--sb-text);
+  }
+
+  .ab-badge.diverged .up { color: var(--c-ahead-fg); }
+  .ab-badge.diverged .dn { color: var(--c-behind-fg); }
+
+  .ab-badge.local {
+    background: var(--c-local-bg);
+    border: 1px dashed var(--c-local-bd);
+    color: var(--c-local-fg);
+    font-family: var(--font-sans);
+    font-weight: 500;
+    font-size: 9.5px;
+  }
+
+  .repo-count {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--sb-muted);
+    min-width: 12px;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .repo-count.zero {
+    color: var(--sb-dim);
+    opacity: 0.55;
+  }
+
+  /* Tree Indent Guides & File Rows */
+  .guides {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+
+  .guide {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--sb-guide);
+  }
+
+  .guide.active {
+    background: var(--sb-guide-active);
+  }
+
+  .dir-row {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .dir-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--sb-text);
+  }
+
+  .dir-label .slash {
+    color: var(--sb-slash);
+    margin: 0 2px;
+  }
+
+  .dir-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--c-dot-mod);
+    flex-shrink: 0;
+  }
+
+  .dir-dot.add { background: var(--c-dot-add); }
+
+  .file-row {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    gap: 6px;
+  }
+
+  .file-icon {
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .file-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file-name.mod { color: var(--c-mod); }
+  .file-name.add { color: var(--c-add); }
+
+  .status-letter {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .status-letter.mod { color: var(--c-mod); }
+  .status-letter.add { color: var(--c-add); }
+
+  /* Subtle commit summary row in Option 2 Remote Scope */
+  .remote-banner {
+    margin: 2px 2px 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--c-ahead-bg);
+    border: 1px solid var(--c-ahead-bd);
+    font-size: 10.5px;
+    color: var(--sb-text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .remote-banner code {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--c-ahead-fg);
+  }
+
+  .commit-hint {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--sb-muted);
+    padding: 2px 8px 4px 24px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .commit-sha {
+    color: var(--c-ahead-fg);
+    opacity: 0.9;
+  }
+
+  .commit-msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Legend Box */
+  .legend-card {
+    padding: 16px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border, rgba(128,128,128,0.2));
+    background: var(--card, rgba(128,128,128,0.06));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .legend-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--foreground, #e6edf3);
+  }
+
+  .legend-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  @media (max-width: 640px) {
+    .legend-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .legend-item {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .legend-item p {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted-foreground, #8b949e);
+  }
+
+  .pill-demo {
+    display: inline-flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+  }
+
+  .pill-demo.ahead { background: rgba(56,189,248,0.16); border: 1px solid rgba(56,189,248,0.36); color: #38bdf8; }
+  .pill-demo.behind { background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.38); color: #fbbf24; }
+  .pill-demo.div { background: rgba(251,146,60,0.16); border: 1px solid rgba(251,146,60,0.38); color: #e6edf3; }
+  .pill-demo.local { background: rgba(167,139,250,0.14); border: 1px dashed rgba(167,139,250,0.35); color: #c4b5fd; font-family: var(--font-sans); }
+
+  .wrap.light .pill-demo.ahead { color: #0284c7; }
+  .wrap.light .pill-demo.behind { color: #b45309; }
+  .wrap.light .pill-demo.div { color: #1f2937; }
+  .wrap.light .pill-demo.local { color: #7c3aed; }
+
+  .tooltip-bar {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--sb-muted);
+    padding: 6px 8px;
+    margin-top: 8px;
+    border-top: 1px solid var(--sb-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .tooltip-bar span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div class="wrap" id="rootWrap">
+  <div class="top-bar">
+    <div class="top-note">鼠标移到任意远程徽章查看详情；方案 2 支持点击「vs 远程 / 未暂存」切换视图</div>
+    <div class="mode-switch">
+      <button class="mode-btn active" id="btnDark" type="button">深色预览</button>
+      <button class="mode-btn" id="btnLight" type="button">浅色预览</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 方案 1：仓库行内紧凑徽章 -->
+    <div class="col">
+      <div class="col-head">
+        <div class="col-title">方案 1 · 仓库行远程徽章 <span class="rec-tag">轻量</span></div>
+        <div class="col-sub">零额外视图</div>
+      </div>
+      <div class="sidebar">
+        <div class="sb-header">
+          <div class="sb-title">变更文件 <span class="sb-count">6</span></div>
+          <div class="sb-actions">
+            <button class="fetch-btn" type="button" title="拉取远程分支最新引用 (git fetch)">
+              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v2.8h-2.8"/></svg>
+              Fetch
+            </button>
+          </div>
+        </div>
+        <div class="sb-scope cols-3">
+          <div class="scope-item active">未暂存<span class="num">6</span></div>
+          <div class="scope-item">已暂存<span class="num">2</span></div>
+          <div class="scope-item">全部</div>
+        </div>
+
+        <div class="tree" id="tree1">
+          <!-- Repo 1: Ahead ↑2 + local dirty files -->
+          <div class="row repo-row" data-tip="ones-project-api · origin/p5056 · 领先 2 个未推送提交">
+            <span class="chev">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+            </span>
+            <span class="repo-name">ones-project-api</span>
+            <span class="ab-badge ahead">↑2</span>
+            <span class="repo-count">2</span>
+          </div>
+          <div class="row dir-row" style="padding-left:10px">
+            <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+            <span class="dir-label">app<span class="slash">/</span>workitem</span>
+            <span class="dir-dot"></span>
+          </div>
+          <div class="row file-row selected" style="padding-left:30px">
+            <div class="guides"><span class="guide active" style="left:17px"></span></div>
+            <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+            <span class="file-name mod">deliverable.go</span>
+            <span class="status-letter mod">M</span>
+          </div>
+          <div class="row file-row" style="padding-left:30px">
+            <div class="guides"><span class="guide active" style="left:17px"></span></div>
+            <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+            <span class="file-name add">validator.go</span>
+            <span class="status-letter add">?</span>
+          </div>
+
+          <!-- Repo 2: Behind ↓3 -->
+          <div class="row repo-row" data-tip="ones-wiki-api · origin/p5056 · 落后远程 3 个提交，建议 pull">
+            <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+            <span class="repo-name">ones-wiki-api</span>
+            <span class="ab-badge behind">↓3</span>
+            <span class="repo-count">1</span>
+          </div>
+
+          <!-- Repo 3: Diverged ↑1 ↓2 -->
+          <div class="row repo-row" data-tip="ones-core-web · origin/p5056 · 分叉：领先 1 / 落后 2">
+            <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+            <span class="repo-name">ones-core-web</span>
+            <span class="ab-badge diverged"><span class="up">↑1</span><span class="dn">↓2</span></span>
+            <span class="repo-count">2</span>
+          </div>
+          <div class="row file-row" style="padding-left:14px">
+            <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#3178c6"/><text x="8" y="11" text-anchor="middle" fill="#fff" font-size="7" font-weight="800" font-family="Menlo">TS</text></svg></span>
+            <span class="file-name mod">diff_panel.tsx</span>
+            <span class="status-letter mod">M</span>
+          </div>
+
+          <!-- Repo 4: Clean working tree, but Ahead ↑3 unpushed! -->
+          <div class="row repo-row" data-tip="ones-auth-svc · origin/p5056 · 工作区干净，但有 3 个提交未推送">
+            <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+            <span class="repo-name clean-only-remote">ones-auth-svc</span>
+            <span class="ab-badge ahead">↑3</span>
+            <span class="repo-count zero">0</span>
+          </div>
+
+          <!-- Repo 5: Local branch not published yet -->
+          <div class="row repo-row" data-tip="ones-datagen · 本地分支 p5056 尚未关联远程分支">
+            <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+            <span class="repo-name">ones-datagen</span>
+            <span class="ab-badge local">未发布</span>
+            <span class="repo-count">1</span>
+          </div>
+        </div>
+
+        <div class="tooltip-bar" id="tip1">
+          <span>悬停仓库行查看远程分支详情…</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 方案 2：仓库行徽章 + 「vs 远程」差异视图 -->
+    <div class="col">
+      <div class="col-head">
+        <div class="col-title">方案 2 · 徽章 + 远程 Diff <span class="rec-tag">推荐</span></div>
+        <div class="col-sub">可审阅未推送变更</div>
+      </div>
+      <div class="sidebar">
+        <div class="sb-header">
+          <div class="sb-title">变更文件 <span class="sb-count" id="s2Count">5</span></div>
+          <div class="sb-actions">
+            <button class="fetch-btn" type="button" title="拉取远程分支最新引用 (git fetch)">
+              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v2.8h-2.8"/></svg>
+              Fetch
+            </button>
+          </div>
+        </div>
+        <div class="sb-scope cols-4" id="scope2">
+          <div class="scope-item" data-tab="unstaged">未暂存<span class="num">6</span></div>
+          <div class="scope-item" data-tab="staged">已暂存<span class="num">2</span></div>
+          <div class="scope-item active" data-tab="remote">vs 远程<span class="num">5</span></div>
+          <div class="scope-item" data-tab="all">全部</div>
+        </div>
+
+        <div id="s2RemoteContent">
+          <div class="remote-banner">
+            <span>对比范围</span>
+            <code>origin/p5056 … HEAD</code>
+          </div>
+          <div class="tree">
+            <!-- Repo 1: Ahead ↑2 -->
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+              <span class="repo-name">ones-project-api</span>
+              <span class="ab-badge ahead">↑2</span>
+              <span class="repo-count">3</span>
+            </div>
+            <div class="row dir-row" style="padding-left:10px">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+              <span class="dir-label">app<span class="slash">/</span>workitem</span>
+              <span class="dir-dot"></span>
+            </div>
+            <div class="row file-row selected" style="padding-left:30px">
+              <div class="guides"><span class="guide active" style="left:17px"></span></div>
+              <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+              <span class="file-name mod">deliverable.go</span>
+              <span class="status-letter mod">M</span>
+            </div>
+            <div class="row file-row" style="padding-left:30px">
+              <div class="guides"><span class="guide active" style="left:17px"></span></div>
+              <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+              <span class="file-name add">migration_v2.go</span>
+              <span class="status-letter add">A</span>
+            </div>
+
+            <!-- Repo 4: Clean working tree, ONLY has unpushed commits! -->
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+              <span class="repo-name">ones-auth-svc</span>
+              <span class="ab-badge ahead">↑3</span>
+              <span class="repo-count">2</span>
+            </div>
+            <div class="row file-row" style="padding-left:14px">
+              <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+              <span class="file-name mod">jwt_verify.go</span>
+              <span class="status-letter mod">M</span>
+            </div>
+            <div class="row file-row" style="padding-left:14px">
+              <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.2" stroke="#f472b6" stroke-width="1.3"/><path d="M5.2 5.4L8 8.4L10.8 5.4M8 8.4V11.2" stroke="#f472b6" stroke-width="1.3"/></svg></span>
+              <span class="file-name mod">rbac.yaml</span>
+              <span class="status-letter mod">M</span>
+            </div>
+
+            <!-- Repo 2: Behind ↓3 -->
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+              <span class="repo-name clean-only-remote">ones-wiki-api</span>
+              <span class="ab-badge behind">↓3</span>
+              <span class="repo-count zero">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="s2UnstagedContent" style="display:none">
+          <div class="tree">
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></span>
+              <span class="repo-name">ones-project-api</span>
+              <span class="ab-badge ahead clickable" data-jump-remote="1" title="点击切换到 vs 远程视图">↑2</span>
+              <span class="repo-count">2</span>
+            </div>
+            <div class="row file-row selected" style="padding-left:14px">
+              <span class="file-icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#00add8"/><text x="8" y="11" text-anchor="middle" fill="#082f49" font-size="7" font-weight="800" font-family="Menlo">GO</text></svg></span>
+              <span class="file-name mod">deliverable.go</span>
+              <span class="status-letter mod">M</span>
+            </div>
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+              <span class="repo-name">ones-core-web</span>
+              <span class="ab-badge diverged clickable" data-jump-remote="1" title="点击切换到 vs 远程视图"><span class="up">↑1</span><span class="dn">↓2</span></span>
+              <span class="repo-count">2</span>
+            </div>
+            <div class="row repo-row">
+              <span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 3L7.5 6L4.5 9"/></svg></span>
+              <span class="repo-name clean-only-remote">ones-auth-svc</span>
+              <span class="ab-badge ahead clickable" data-jump-remote="1" title="点击查看 3 个未推送提交的变更">↑3</span>
+              <span class="repo-count zero">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="tooltip-bar">
+          <span id="tip2">点击上方「vs 远程」或仓库的 ↑2 徽章可直达远程差异</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 状态标识图例 -->
+  <div class="legend-card">
+    <div class="legend-title">仓库远程差异标识规范（复用 git status --porcelain=v2，零额外开销）</div>
+    <div class="legend-grid">
+      <div class="legend-item">
+        <span class="pill-demo ahead">↑2</span>
+        <p>领先远程 2 个提交（已 commit 未 push），点击可看变更</p>
+      </div>
+      <div class="legend-item">
+        <span class="pill-demo behind">↓3</span>
+        <p>落后远程 3 个提交（远程有更新，提醒 pull / rebase）</p>
+      </div>
+      <div class="legend-item">
+        <span class="pill-demo div"><span style="color:#38bdf8">↑1</span><span style="color:#fbbf24">↓2</span></span>
+        <p>本地与远程均产生新提交（分叉状态，需同步合并）</p>
+      </div>
+      <div class="legend-item">
+        <span class="pill-demo local">未发布</span>
+        <p>本地分支尚未配置 upstream（首次推送前）；已同步则隐藏保持清爽</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  document.getElementById('btnDark').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.remove('light');
+    document.getElementById('btnDark').classList.add('active');
+    document.getElementById('btnLight').classList.remove('active');
+  });
+  document.getElementById('btnLight').addEventListener('click', () => {
+    document.getElementById('rootWrap').classList.add('light');
+    document.getElementById('btnLight').classList.add('active');
+    document.getElementById('btnDark').classList.remove('active');
+  });
+
+  document.querySelectorAll('#tree1 [data-tip]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      document.getElementById('tip1').innerHTML = `<span>${el.getAttribute('data-tip')}</span>`;
+    });
+  });
+
+  function switchS2(tab) {
+    document.querySelectorAll('#scope2 .scope-item').forEach(el => {
+      el.classList.toggle('active', el.getAttribute('data-tab') === tab);
+    });
+    const isRemote = tab === 'remote';
+    document.getElementById('s2RemoteContent').style.display = isRemote ? 'block' : 'none';
+    document.getElementById('s2UnstagedContent').style.display = isRemote ? 'none' : 'block';
+    document.getElementById('s2Count').textContent = isRemote ? '5' : (tab === 'staged' ? '2' : '6');
+    document.getElementById('tip2').textContent = isRemote
+      ? '当前展示相对 upstream 远程分支的累计文件差异 (git diff @{u}...HEAD)'
+      : '点击仓库行的 ↑2 / ↑3 徽章可直接切到「vs 远程」审阅未推送变更';
+  }
+
+  document.querySelectorAll('#scope2 .scope-item').forEach(el => {
+    el.addEventListener('click', () => switchS2(el.getAttribute('data-tab')));
+  });
+  document.querySelectorAll('[data-jump-remote]').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchS2('remote');
+    });
+  });
+</script>
+</body>
+</html>

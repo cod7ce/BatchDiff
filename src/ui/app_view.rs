@@ -16,6 +16,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode};
 use gpui_component::tooltip::Tooltip;
+use rayon::prelude::*;
 
 use crate::git::diff::load_file_diff;
 use crate::git::discovery::{
@@ -23,10 +24,11 @@ use crate::git::discovery::{
     refresh_batch,
 };
 use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
+use crate::git::status::fetch_repo;
 use crate::locale::{self, Language, is_zh, t};
 use crate::model::{
-    BatchOrigin, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey, FileStatus,
-    RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
+    BatchOrigin, BranchRemoteInfo, ChangedFile, CustomGroup, DiffMode, DiffScope, FileKey,
+    FileStatus, RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
 };
 use crate::state::AppStateStore;
 use crate::syntax::build_rendered_diff;
@@ -60,6 +62,7 @@ pub enum SidebarRow {
         repo_name: String,
         repo_path: PathBuf,
         branch: String,
+        remote: BranchRemoteInfo,
         file_count: usize,
         has_unstaged: bool,
         has_staged: bool,
@@ -94,6 +97,7 @@ pub struct BatchDiffWorkspace {
     pub active_tab_idx: usize,
     pub active_batch_idx: Option<usize>,
     pub is_scanning: bool,
+    pub is_fetching: bool,
 
     // View controls & filters
     pub diff_scope: DiffScope,
@@ -143,11 +147,13 @@ pub struct BatchDiffWorkspace {
     pub selected_line_no: Option<usize>,
     pub horiz_offset: f32,
 
-    // Scroll handles & minimap interaction
+    // Scroll handles & minimap / horizontal scrollbar interaction
     pub sidebar_scroll: UniformListScrollHandle,
     pub diff_scroll: UniformListScrollHandle,
     pub minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub dragging_minimap: bool,
+    pub hscroll_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub dragging_hscroll: bool,
 
     // Inputs & subscriptions
     pub filter_input: Entity<InputState>,
@@ -160,8 +166,10 @@ pub struct BatchDiffWorkspace {
     // Persistence, watcher, toast & async tasks
     pub store: AppStateStore,
     pub watcher: Option<BatchWatcher>,
+    pub last_focus_refresh: Instant,
     pub toast_message: Option<(String, Instant)>,
     pub _scan_task: Option<Task<()>>,
+    pub _fetch_task: Option<Task<()>>,
     pub _dir_scan_task: Option<Task<()>>,
     pub _diff_task: Option<Task<()>>,
     pub _watch_task: Option<Task<()>>,
@@ -275,6 +283,20 @@ impl BatchDiffWorkspace {
         crate::window_style::apply_app_icon(initial_palette.dark);
         Self::sync_component_theme(initial_palette, window, cx);
 
+        let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.is_scanning || this.is_fetching {
+                return;
+            }
+            if this.last_focus_refresh.elapsed() < Duration::from_millis(800) {
+                return;
+            }
+            this.last_focus_refresh = Instant::now();
+            this.trigger_refresh_active_batch(true, cx);
+        });
+
         let updater = cx.new(|cx| Updater::new(true, cx));
         let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
 
@@ -287,6 +309,7 @@ impl BatchDiffWorkspace {
             active_tab_idx: initial_active_tab,
             active_batch_idx: None,
             is_scanning: true,
+            is_fetching: false,
             diff_scope: store.diff_scope,
             diff_mode: store.diff_mode,
             dirty_only: store.dirty_only,
@@ -331,6 +354,8 @@ impl BatchDiffWorkspace {
             diff_scroll: UniformListScrollHandle::new(),
             minimap_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_minimap: false,
+            hscroll_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_hscroll: false,
             filter_input,
             note_input,
             launcher_search_input,
@@ -342,11 +367,14 @@ impl BatchDiffWorkspace {
                 sub_launcher_search,
                 sub_group_dir,
                 sub_updater,
+                sub_activation,
             ],
             store,
             watcher: None,
+            last_focus_refresh: Instant::now(),
             toast_message: None,
             _scan_task: None,
+            _fetch_task: None,
             _dir_scan_task: None,
             _diff_task: None,
             _watch_task: None,
@@ -818,6 +846,74 @@ impl BatchDiffWorkspace {
         self._scan_task = Some(task);
     }
 
+    /// Concurrently `git fetch --no-tags --quiet` all repos in the active batch (read-only),
+    /// then refresh remote ahead/behind counts without modifying working trees.
+    pub fn trigger_fetch_active_batch(&mut self, cx: &mut Context<Self>) {
+        if self.is_fetching {
+            return;
+        }
+        let Some(idx) = self.active_batch_idx else {
+            return;
+        };
+        let Some(batch_snapshot) = self.batches.get(idx).cloned() else {
+            return;
+        };
+        self.is_fetching = true;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let failures: Vec<(String, String)> = batch_snapshot
+                        .repos
+                        .par_iter()
+                        .filter_map(|r| {
+                            fetch_repo(&r.path)
+                                .err()
+                                .map(|err| (r.repo_name.clone(), err))
+                        })
+                        .collect();
+                    let refreshed = refresh_batch(&batch_snapshot);
+                    (failures, refreshed)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.is_fetching = false;
+                let (failures, refreshed) = outcome;
+                if let Some(slot) = this.batches.get_mut(idx) {
+                    *slot = refreshed;
+                }
+                this.diff_cache.clear();
+                let prev_key = this.selected_key.clone();
+                this.rebuild_sidebar_rows(cx);
+
+                if let Some(key) = prev_key
+                    && this.visible_files.iter().any(|f| f.key == key)
+                {
+                    this.load_selected_diff(cx);
+                } else if let Some(first) = this.visible_files.first().cloned() {
+                    this.select_file(first.key, false, cx);
+                }
+
+                if failures.is_empty() {
+                    this.set_toast(t("Fetched remote status for all repos"), cx);
+                } else {
+                    let n = failures.len();
+                    let msg = if is_zh() {
+                        format!("远程拉取完成（{n} 个仓库失败）")
+                    } else {
+                        format!("Fetch finished ({n} repo(s) failed)")
+                    };
+                    this.set_toast(msg, cx);
+                }
+            });
+        });
+
+        self._fetch_task = Some(task);
+    }
+
     fn start_watcher_poll_loop(&mut self, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -887,7 +983,12 @@ impl BatchDiffWorkspace {
                 .collect();
 
             let is_clean = matching_files.is_empty();
-            if is_clean && (self.dirty_only || !query.is_empty() || self.unreviewed_only) {
+            let has_remote_diff = repo.remote.has_diff();
+            if is_clean
+                && (!query.is_empty()
+                    || self.unreviewed_only
+                    || (self.dirty_only && !has_remote_diff))
+            {
                 continue;
             }
 
@@ -900,6 +1001,7 @@ impl BatchDiffWorkspace {
                 repo_name: repo.repo_name.clone(),
                 repo_path: repo.path.clone(),
                 branch: repo.branch.clone(),
+                remote: repo.remote.clone(),
                 file_count: matching_files.len(),
                 has_unstaged,
                 has_staged,
@@ -1234,6 +1336,7 @@ impl BatchDiffWorkspace {
         self.store.diff_mode = mode;
         self.store.save();
         self.active_hunk_cursor = 0;
+        self.horiz_offset = self.horiz_offset.min(self.max_horiz_offset());
         self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -1490,7 +1593,8 @@ impl BatchDiffWorkspace {
     }
 
     fn on_scroll_right(&mut self, _: &ScrollRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.horiz_offset = (self.horiz_offset + 80.0).min(1600.0);
+        let max_off = self.max_horiz_offset();
+        self.horiz_offset = (self.horiz_offset + 80.0).min(max_off);
         cx.notify();
     }
 
@@ -2584,6 +2688,8 @@ impl Render for BatchDiffWorkspace {
                     cx.notify();
                 } else if this.dragging_minimap {
                     this.scroll_diff_from_minimap_y(ev.position.y, cx);
+                } else if this.dragging_hscroll {
+                    this.scroll_diff_from_hscroll_x(ev.position.x, cx);
                 }
             }))
             .on_mouse_up(
@@ -2597,6 +2703,10 @@ impl Render for BatchDiffWorkspace {
                     }
                     if this.dragging_minimap {
                         this.dragging_minimap = false;
+                        cx.notify();
+                    }
+                    if this.dragging_hscroll {
+                        this.dragging_hscroll = false;
                         cx.notify();
                     }
                 }),

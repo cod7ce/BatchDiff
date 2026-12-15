@@ -98,6 +98,18 @@ pub struct ThemePalette {
     pub tree_dir_dot_mod: Hsla,
     pub tree_dir_dot_add: Hsla,
     pub tree_dir_dot_del: Hsla,
+
+    pub remote_ahead_bg: Hsla,
+    pub remote_ahead_border: Hsla,
+    pub remote_ahead_text: Hsla,
+    pub remote_behind_bg: Hsla,
+    pub remote_behind_border: Hsla,
+    pub remote_behind_text: Hsla,
+    pub remote_diverged_bg: Hsla,
+    pub remote_diverged_border: Hsla,
+    pub remote_local_bg: Hsla,
+    pub remote_local_border: Hsla,
+    pub remote_local_text: Hsla,
 }
 
 impl ThemePalette {
@@ -345,6 +357,18 @@ impl ThemePalette {
                 tree_dir_dot_mod: rgba(0x1f8ea8ff).into(),
                 tree_dir_dot_add: rgba(0x1e9e89ff).into(),
                 tree_dir_dot_del: rgba(0xd9534fff).into(),
+
+                remote_ahead_bg: rgba(0x38bdf824).into(),
+                remote_ahead_border: rgba(0x38bdf857).into(),
+                remote_ahead_text: rgba(0x38bdf8ff).into(),
+                remote_behind_bg: rgba(0xf59e0b26).into(),
+                remote_behind_border: rgba(0xf59e0b61).into(),
+                remote_behind_text: rgba(0xfbbf24ff).into(),
+                remote_diverged_bg: rgba(0xfb923c26).into(),
+                remote_diverged_border: rgba(0xfb923c61).into(),
+                remote_local_bg: rgba(0xa78bfa1f).into(),
+                remote_local_border: rgba(0xa78bfa52).into(),
+                remote_local_text: rgba(0xc4b5fdff).into(),
             }
         } else {
             let editor = solid;
@@ -443,6 +467,18 @@ impl ThemePalette {
                 tree_dir_dot_mod: rgba(0x0284c7ff).into(),
                 tree_dir_dot_add: rgba(0x0d9488ff).into(),
                 tree_dir_dot_del: rgba(0xdc2626ff).into(),
+
+                remote_ahead_bg: rgba(0x0284c71c).into(),
+                remote_ahead_border: rgba(0x0284c752).into(),
+                remote_ahead_text: rgba(0x0284c7ff).into(),
+                remote_behind_bg: rgba(0xd977061f).into(),
+                remote_behind_border: rgba(0xd977065c).into(),
+                remote_behind_text: rgba(0xb45309ff).into(),
+                remote_diverged_bg: rgba(0xea580c1c).into(),
+                remote_diverged_border: rgba(0xea580c59).into(),
+                remote_local_bg: rgba(0x7c3aed1a).into(),
+                remote_local_border: rgba(0x7c3aed47).into(),
+                remote_local_text: rgba(0x7c3aedff).into(),
             }
         }
     }
@@ -543,6 +579,18 @@ impl Palette {
     pub fn tree_dir_dot_mod() -> Hsla { Self::current().tree_dir_dot_mod }
     pub fn tree_dir_dot_add() -> Hsla { Self::current().tree_dir_dot_add }
     pub fn tree_dir_dot_del() -> Hsla { Self::current().tree_dir_dot_del }
+
+    pub fn remote_ahead_bg() -> Hsla { Self::current().remote_ahead_bg }
+    pub fn remote_ahead_border() -> Hsla { Self::current().remote_ahead_border }
+    pub fn remote_ahead_text() -> Hsla { Self::current().remote_ahead_text }
+    pub fn remote_behind_bg() -> Hsla { Self::current().remote_behind_bg }
+    pub fn remote_behind_border() -> Hsla { Self::current().remote_behind_border }
+    pub fn remote_behind_text() -> Hsla { Self::current().remote_behind_text }
+    pub fn remote_diverged_bg() -> Hsla { Self::current().remote_diverged_bg }
+    pub fn remote_diverged_border() -> Hsla { Self::current().remote_diverged_border }
+    pub fn remote_local_bg() -> Hsla { Self::current().remote_local_bg }
+    pub fn remote_local_border() -> Hsla { Self::current().remote_local_border }
+    pub fn remote_local_text() -> Hsla { Self::current().remote_local_text }
 }
 
 #[cfg(test)]

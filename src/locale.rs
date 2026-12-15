@@ -150,6 +150,10 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Unstage file" => "取消暂存此文件",
         "Stage all in repo" => "暂存此仓库全部变更",
         "Unstage all in repo" => "取消暂存此仓库全部变更",
+        "Fetch" => "Fetch",
+        "Fetching…" => "拉取中…",
+        "Fetch remote branches (git fetch)" => "拉取远程分支最新引用 (git fetch)",
+        "Local" => "未发布",
         "Filter repo or file…" => "筛选仓库或文件…",
         "Dirty only" => "仅变更",
         "Unreviewed" => "未审阅",
@@ -247,6 +251,7 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Reset reviewed state for active batch" => "已重置当前批次的审阅状态",
         "Staged all changes in batch" => "已暂存当前批次全部变更",
         "Unstaged all changes in batch" => "已取消暂存当前批次全部变更",
+        "Fetched remote status for all repos" => "已拉取全部仓库远程分支状态",
 
         _ => return None,
     })

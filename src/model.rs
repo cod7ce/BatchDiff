@@ -133,12 +133,38 @@ impl ChangedFile {
     }
 }
 
+/// Tracking relationship between a local repository branch and its configured upstream.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BranchRemoteInfo {
+    /// Upstream ref name (e.g. `origin/main`), or `None` if local branch has no upstream.
+    pub upstream: Option<String>,
+    /// Local commits ahead of upstream (`+N`).
+    pub ahead: usize,
+    /// Remote commits behind upstream (`-M`).
+    pub behind: usize,
+}
+
+impl BranchRemoteInfo {
+    pub fn has_diff(&self) -> bool {
+        self.ahead > 0 || self.behind > 0
+    }
+
+    pub fn is_unpublished(&self, branch: &str) -> bool {
+        self.upstream.is_none()
+            && !branch.is_empty()
+            && branch != "(detached)"
+            && branch != "HEAD"
+            && branch != "?"
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorktreeRepo {
     pub repo_name: String,
     pub worktree_name: String,
     pub path: PathBuf,
     pub branch: String,
+    pub remote: BranchRemoteInfo,
     pub files: Vec<ChangedFile>,
     pub error: Option<String>,
 }
@@ -329,6 +355,8 @@ pub struct RenderedFileDiff {
     pub unified_hunk_indices: Vec<usize>,
     pub split_marks: Vec<MinimapMark>,
     pub unified_marks: Vec<MinimapMark>,
+    pub max_split_cols: usize,
+    pub max_unified_cols: usize,
 }
 
 /// Lightweight line-level review note for exporting feedback to an AI coding agent.

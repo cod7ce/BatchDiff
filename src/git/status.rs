@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::git::{run_git, split_rel_path};
-use crate::model::{ChangedFile, FileKey, FileStatus, WorktreeRepo};
+use crate::model::{BranchRemoteInfo, ChangedFile, FileKey, FileStatus, WorktreeRepo};
 
 const MAX_UNTRACKED_COUNT_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -21,6 +22,7 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
                 worktree_name,
                 path,
                 branch: "?".to_string(),
+                remote: BranchRemoteInfo::default(),
                 files: Vec::new(),
                 error: Some(if err.is_empty() {
                     "git status failed".to_string()
@@ -35,13 +37,14 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
                 worktree_name,
                 path,
                 branch: "?".to_string(),
+                remote: BranchRemoteInfo::default(),
                 files: Vec::new(),
                 error: Some(e.to_string()),
             };
         }
     };
 
-    let (branch, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
+    let (branch, remote, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
 
     // Fetch numstat for unstaged and staged diffs so each scope shows accurate +add -del badges.
     if !files.is_empty() {
@@ -104,8 +107,39 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
         worktree_name,
         path,
         branch,
+        remote,
         files,
         error: None,
+    }
+}
+
+/// Fetch remote tracking refs for `repo_path` in non-interactive read-only mode
+/// (never modifies working tree or local branches, never hangs on credential prompts).
+pub fn fetch_repo(repo_path: &Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("-C")
+        .arg(repo_path)
+        .args([
+            "-c",
+            "credential.interactive=never",
+            "fetch",
+            "--no-tags",
+            "--quiet",
+        ])
+        .output()
+        .map_err(|e| format!("git fetch failed: {e}"))?;
+
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "git fetch failed".to_string()
+        } else {
+            err
+        })
     }
 }
 
@@ -114,8 +148,9 @@ pub fn parse_porcelain_v2_z(
     bytes: &[u8],
     repo_name: &str,
     repo_path: &Path,
-) -> (String, Vec<ChangedFile>) {
+) -> (String, BranchRemoteInfo, Vec<ChangedFile>) {
     let mut branch = "HEAD".to_string();
+    let mut remote = BranchRemoteInfo::default();
     let mut files = Vec::new();
     let mut parts = bytes.split(|&b| b == 0);
 
@@ -126,6 +161,19 @@ pub fn parse_porcelain_v2_z(
         let line = String::from_utf8_lossy(rec);
         if let Some(rest) = line.strip_prefix("# branch.head ") {
             branch = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            let up = rest.trim();
+            if !up.is_empty() {
+                remote.upstream = Some(up.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for token in rest.split_whitespace() {
+                if let Some(a) = token.strip_prefix('+') {
+                    remote.ahead = a.parse::<usize>().unwrap_or(0);
+                } else if let Some(b) = token.strip_prefix('-') {
+                    remote.behind = b.parse::<usize>().unwrap_or(0);
+                }
+            }
         } else if let Some(rest) = line.strip_prefix("1 ") {
             // Format: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
             let mut fields = rest.splitn(8, ' ');
@@ -203,7 +251,7 @@ pub fn parse_porcelain_v2_z(
         }
     }
 
-    (branch, files)
+    (branch, remote, files)
 }
 
 fn push_tracked_entry(
@@ -340,9 +388,11 @@ mod tests {
             "1 .D N... 100644 100644 000000 aaa bbb template/tasks_任务.yaml\0",
             "? app/workitem/resource_i18n.go\0"
         );
-        let (branch, files) =
+        let (branch, remote, files) =
             parse_porcelain_v2_z(sample.as_bytes(), "ones-project-api", Path::new("/tmp"));
         assert_eq!(branch, "P5056");
+        assert!(remote.is_unpublished(&branch));
+        assert!(!remote.has_diff());
         assert_eq!(files.len(), 3);
         assert_eq!(files[0].status, FileStatus::Modified);
         assert!(files[0].is_unstaged);
@@ -350,5 +400,30 @@ mod tests {
         assert_eq!(files[1].status, FileStatus::Deleted);
         assert_eq!(files[2].status, FileStatus::Untracked);
         assert!(files[2].is_untracked);
+    }
+
+    #[test]
+    fn parses_upstream_and_ahead_behind_counts() {
+        let diverged = concat!(
+            "# branch.oid 1ed01003\0",
+            "# branch.head p5056\0",
+            "# branch.upstream origin/p5056\0",
+            "# branch.ab +2 -3\0"
+        );
+        let (branch, remote, files) =
+            parse_porcelain_v2_z(diverged.as_bytes(), "ones-core-web", Path::new("/tmp"));
+        assert_eq!(branch, "p5056");
+        assert_eq!(remote.upstream.as_deref(), Some("origin/p5056"));
+        assert_eq!(remote.ahead, 2);
+        assert_eq!(remote.behind, 3);
+        assert!(remote.has_diff());
+        assert!(!remote.is_unpublished(&branch));
+        assert!(files.is_empty());
+
+        let detached = concat!("# branch.oid 1ed01003\0", "# branch.head (detached)\0");
+        let (branch, remote, _) =
+            parse_porcelain_v2_z(detached.as_bytes(), "ones-core-web", Path::new("/tmp"));
+        assert!(!remote.is_unpublished(&branch));
+        assert!(!remote.has_diff());
     }
 }

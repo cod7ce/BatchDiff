@@ -130,6 +130,8 @@ pub fn build_rendered_diff(
                 unified_hunk_indices,
                 split_marks,
                 unified_marks,
+                max_split_cols: 0,
+                max_unified_cols: 0,
             };
         } else {
             split_rows.push(SplitRow::Notice(notice.clone()));
@@ -355,6 +357,28 @@ pub fn build_rendered_diff(
         }
     }
 
+    let max_split_cols = split_rows
+        .iter()
+        .filter_map(|row| match row {
+            SplitRow::Pair { left, right } => {
+                let l = left.as_ref().map(|c| display_cols(&c.line.text)).unwrap_or(0);
+                let r = right.as_ref().map(|c| display_cols(&c.line.text)).unwrap_or(0);
+                Some(l.max(r))
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
+    let max_unified_cols = unified_rows
+        .iter()
+        .filter_map(|row| match row {
+            UnifiedRow::Line { line, .. } => Some(display_cols(&line.text)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
     RenderedFileDiff {
         key,
         scope,
@@ -365,7 +389,30 @@ pub fn build_rendered_diff(
         unified_hunk_indices,
         split_marks,
         unified_marks,
+        max_split_cols,
+        max_unified_cols,
     }
+}
+
+fn display_cols(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let cp = c as u32;
+            if (0x1100..=0x115F).contains(&cp)
+                || (0x2E80..=0xA4CF).contains(&cp)
+                || (0xAC00..=0xD7A3).contains(&cp)
+                || (0xF900..=0xFAFF).contains(&cp)
+                || (0xFE10..=0xFE6F).contains(&cp)
+                || (0xFF00..=0xFF60).contains(&cp)
+                || (0xFFE0..=0xFFE6).contains(&cp)
+                || (0x20000..=0x3FFFD).contains(&cp)
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
 }
 
 fn expand_tabs(s: &str) -> String {

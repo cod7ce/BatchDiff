@@ -6,8 +6,8 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
 
-use crate::locale::t;
-use crate::model::{DiffScope, FileStatus};
+use crate::locale::{is_zh, t};
+use crate::model::{BranchRemoteInfo, DiffScope, FileStatus};
 use crate::theme::Palette;
 use crate::ui::app_view::{BatchDiffWorkspace, SidebarRow};
 use crate::ui::file_icons::render_file_type_icon;
@@ -52,6 +52,133 @@ fn dir_dot_color(status: FileStatus) -> gpui::Hsla {
         FileStatus::Deleted | FileStatus::Unmerged => Palette::tree_dir_dot_del(),
         _ => Palette::tree_dir_dot_mod(),
     }
+}
+
+fn render_remote_badge(
+    ix: usize,
+    branch: &str,
+    remote: &BranchRemoteInfo,
+) -> Option<AnyElement> {
+    let up_name = remote.upstream.as_deref().unwrap_or("upstream");
+    if remote.ahead > 0 && remote.behind > 0 {
+        let a = remote.ahead;
+        let b = remote.behind;
+        let tip = if is_zh() {
+            format!("{up_name} · 分叉：领先 {a} / 落后 {b}")
+        } else {
+            format!("{up_name} · Diverged: {a} ahead, {b} behind")
+        };
+        return Some(
+            div()
+                .id(SharedString::from(format!("repo-ab-{ix}")))
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(4.0))
+                .bg(Palette::remote_diverged_bg())
+                .border_1()
+                .border_color(Palette::remote_diverged_border())
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .font_family("Menlo")
+                .text_size(px(9.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(
+                    div()
+                        .text_color(Palette::remote_ahead_text())
+                        .child(format!("↑{a}")),
+                )
+                .child(
+                    div()
+                        .text_color(Palette::remote_behind_text())
+                        .child(format!("↓{b}")),
+                )
+                .into_any_element(),
+        );
+    }
+
+    if remote.ahead > 0 {
+        let a = remote.ahead;
+        let tip = if is_zh() {
+            format!("{up_name} · 领先 {a} 个未推送提交")
+        } else {
+            format!("{up_name} · {a} unpushed commit(s) ahead")
+        };
+        return Some(
+            div()
+                .id(SharedString::from(format!("repo-ab-{ix}")))
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(4.0))
+                .bg(Palette::remote_ahead_bg())
+                .border_1()
+                .border_color(Palette::remote_ahead_border())
+                .flex_shrink_0()
+                .font_family("Menlo")
+                .text_size(px(9.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(Palette::remote_ahead_text())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(format!("↑{a}"))
+                .into_any_element(),
+        );
+    }
+
+    if remote.behind > 0 {
+        let b = remote.behind;
+        let tip = if is_zh() {
+            format!("{up_name} · 落后远程 {b} 个提交")
+        } else {
+            format!("{up_name} · {b} commit(s) behind remote")
+        };
+        return Some(
+            div()
+                .id(SharedString::from(format!("repo-ab-{ix}")))
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(4.0))
+                .bg(Palette::remote_behind_bg())
+                .border_1()
+                .border_color(Palette::remote_behind_border())
+                .flex_shrink_0()
+                .font_family("Menlo")
+                .text_size(px(9.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(Palette::remote_behind_text())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(format!("↓{b}"))
+                .into_any_element(),
+        );
+    }
+
+    if remote.is_unpublished(branch) {
+        let tip = if is_zh() {
+            format!("本地分支 {branch} 尚未关联远程分支")
+        } else {
+            format!("Local branch {branch} has no upstream tracking branch")
+        };
+        return Some(
+            div()
+                .id(SharedString::from(format!("repo-ab-{ix}")))
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(4.0))
+                .bg(Palette::remote_local_bg())
+                .border_1()
+                .border_color(Palette::remote_local_border())
+                .flex_shrink_0()
+                .text_size(px(9.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(Palette::remote_local_text())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(t("Local"))
+                .into_any_element(),
+        );
+    }
+
+    None
 }
 
 fn render_chevron(collapsed: bool) -> impl IntoElement {
@@ -189,6 +316,54 @@ impl BatchDiffWorkspace {
                                                     .text_color(Palette::del_text())
                                                     .child(format!("-{total_del}")),
                                             ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-fetch-remote")
+                                            .h(px(20.0))
+                                            .px(px(5.5))
+                                            .rounded(px(5.0))
+                                            .bg(Palette::control_bg())
+                                            .border_1()
+                                            .border_color(Palette::border())
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.5))
+                                            .text_size(px(9.5))
+                                            .text_color(if self.is_fetching {
+                                                Palette::accent_text()
+                                            } else {
+                                                Palette::text_muted()
+                                            })
+                                            .hover(|s| {
+                                                s.bg(Palette::control_hover())
+                                                    .text_color(Palette::text_primary())
+                                            })
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(t(
+                                                    "Fetch remote branches (git fetch)",
+                                                ))
+                                                .build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.trigger_fetch_active_batch(cx);
+                                            }))
+                                            .child(
+                                                svg()
+                                                    .path("icons/refresh.svg")
+                                                    .size(px(10.0))
+                                                    .text_color(if self.is_fetching {
+                                                        Palette::accent_text()
+                                                    } else {
+                                                        Palette::text_muted()
+                                                    }),
+                                            )
+                                            .child(if self.is_fetching {
+                                                t("Fetching…")
+                                            } else {
+                                                t("Fetch")
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -441,6 +616,7 @@ impl BatchDiffWorkspace {
                                                     repo_name,
                                                     repo_path,
                                                     branch,
+                                                    remote,
                                                     file_count,
                                                     has_unstaged,
                                                     has_staged,
@@ -451,6 +627,8 @@ impl BatchDiffWorkspace {
                                                     let rn = repo_name.clone();
                                                     let rn_stage = repo_name.clone();
                                                     let rp_stage = repo_path.clone();
+                                                    let remote_badge =
+                                                        render_remote_badge(ix, branch, remote);
                                                     let row_group = SharedString::from(format!(
                                                         "repo-row-{ix}"
                                                     ));
@@ -508,7 +686,7 @@ impl BatchDiffWorkspace {
                                                                 .text_color(if *has_error {
                                                                     Palette::del_text()
                                                                 } else if *is_clean {
-                                                                    Palette::text_dim()
+                                                                    Palette::text_muted()
                                                                 } else {
                                                                     Palette::text_primary()
                                                                 })
@@ -630,6 +808,9 @@ impl BatchDiffWorkspace {
                                                                 )
                                                             },
                                                         )
+                                                        .when_some(remote_badge, |el, badge| {
+                                                            el.child(badge)
+                                                        })
                                                         .child(
                                                             div()
                                                                 .font_family("Menlo")
@@ -638,6 +819,9 @@ impl BatchDiffWorkspace {
                                                                     Palette::text_muted()
                                                                 } else {
                                                                     Palette::text_dim()
+                                                                })
+                                                                .when(*file_count == 0, |el| {
+                                                                    el.opacity(0.55)
                                                                 })
                                                                 .flex_shrink_0()
                                                                 .child(file_count.to_string()),

@@ -24,6 +24,9 @@ enum IconKind {
 
 fn classify_file(file_name: &str) -> IconKind {
     let lower = file_name.to_ascii_lowercase();
+    if lower == "go.mod" || lower == "go.sum" || lower == "go.work" {
+        return IconKind::Go;
+    }
     if lower == "cargo.toml"
         || lower == "cargo.lock"
         || lower == "dockerfile"
@@ -164,15 +167,15 @@ pub fn render_file_type_icon(file_name: &str) -> AnyElement {
             "TS",
         ),
 
-        IconKind::Go => badge(
-            if dark {
-                rgba(0x00add8ff).into()
+        IconKind::Go => svg()
+            .path("icons/file-go.svg")
+            .size(px(15.0))
+            .text_color(if dark {
+                rgba(0x00add8ff)
             } else {
-                rgba(0x0891b2ff).into()
-            },
-            rgba(0x082f49ff).into(),
-            "GO",
-        ),
+                rgba(0x007d9cff)
+            })
+            .into_any_element(),
 
         IconKind::Python => badge(
             if dark {

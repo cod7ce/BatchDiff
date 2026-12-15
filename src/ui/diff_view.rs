@@ -3,8 +3,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div,
-    fill, point, px, size, svg, uniform_list,
+    Pixels, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
+    canvas, div, fill, point, px, size, svg, uniform_list,
 };
 
 use crate::locale::{is_zh, t};
@@ -17,7 +17,7 @@ use crate::ui::app_view::BatchDiffWorkspace;
 impl BatchDiffWorkspace {
     pub fn render_diff_pane(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = self.selected_file().cloned();
@@ -55,6 +55,21 @@ impl BatchDiffWorkspace {
             .unwrap_or(0);
 
         let row_height = (self.font_size * 1.65).round().max(18.0);
+        let fallback_vp_w = {
+            let win_w: f32 = window.viewport_size().width.into();
+            let sb_w = if self.sidebar_collapsed {
+                0.0
+            } else {
+                self.sidebar_width
+            };
+            let notes_w = if self.show_notes_panel { 300.0 } else { 0.0 };
+            (win_w - sb_w - notes_w - 12.0).max(200.0)
+        };
+        let horiz_geom = self.horiz_geometry_with_fallback(fallback_vp_w);
+        if self.horiz_offset > horiz_geom.max_offset {
+            self.horiz_offset = horiz_geom.max_offset;
+        }
+        let show_hscroll = row_count > 0 && horiz_geom.is_scrollable();
         let scope_tag = match self.diff_scope {
             DiffScope::Unstaged => t("Unstaged"),
             DiffScope::Staged => t("Staged"),
@@ -96,6 +111,32 @@ impl BatchDiffWorkspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .on_scroll_wheel(cx.listener(
+                                move |this, ev: &ScrollWheelEvent, _, cx| {
+                                    let delta = ev.delta.pixel_delta(px(row_height));
+                                    let dx_raw: f32 = delta.x.into();
+                                    let dy_raw: f32 = delta.y.into();
+                                    let dx = if dx_raw.abs() > 0.01
+                                        && dx_raw.abs() >= dy_raw.abs() * 0.5
+                                    {
+                                        dx_raw
+                                    } else if ev.modifiers.shift && dy_raw.abs() > 0.01 {
+                                        dy_raw
+                                    } else {
+                                        0.0
+                                    };
+                                    if dx.abs() > 0.01 {
+                                        let max_off = this.max_horiz_offset();
+                                        if max_off > 0.5 {
+                                            let next = (this.horiz_offset - dx).clamp(0.0, max_off);
+                                            if (next - this.horiz_offset).abs() > 0.1 {
+                                                this.horiz_offset = next;
+                                                cx.notify();
+                                            }
+                                        }
+                                    }
+                                },
+                            ))
                             .when(selected.is_none(), |el| {
                                 el.flex()
                                     .items_center()
@@ -135,38 +176,39 @@ impl BatchDiffWorkspace {
                                 let sel_line = self.selected_line_no;
                                 let horiz_offset = self.horiz_offset;
 
-                                el.child(
-                                    uniform_list(
-                                        "diff-virtual-list",
-                                        row_count,
-                                        cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
-                                            range
-                                                .map(|ix| match mode {
-                                                    DiffMode::Split => render_split_row(
-                                                        ix,
-                                                        &diff_for_list.split_rows[ix],
-                                                        font_size,
-                                                        row_height,
-                                                        sel_line,
-                                                        horiz_offset,
-                                                        cx,
-                                                    ),
-                                                    DiffMode::Unified => render_unified_row(
-                                                        ix,
-                                                        &diff_for_list.unified_rows[ix],
-                                                        font_size,
-                                                        row_height,
-                                                        sel_line,
-                                                        horiz_offset,
-                                                        cx,
-                                                    ),
-                                                })
-                                                .collect()
-                                        }),
-                                    )
-                                    .track_scroll(self.diff_scroll.clone())
-                                    .size_full(),
+                                let mut list = uniform_list(
+                                    "diff-virtual-list",
+                                    row_count,
+                                    cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                                        range
+                                            .map(|ix| match mode {
+                                                DiffMode::Split => render_split_row(
+                                                    ix,
+                                                    &diff_for_list.split_rows[ix],
+                                                    font_size,
+                                                    row_height,
+                                                    sel_line,
+                                                    horiz_offset,
+                                                    cx,
+                                                ),
+                                                DiffMode::Unified => render_unified_row(
+                                                    ix,
+                                                    &diff_for_list.unified_rows[ix],
+                                                    font_size,
+                                                    row_height,
+                                                    sel_line,
+                                                    horiz_offset,
+                                                    cx,
+                                                ),
+                                            })
+                                            .collect()
+                                    }),
                                 )
+                                .track_scroll(self.diff_scroll.clone())
+                                .size_full();
+                                list.style().restrict_scroll_to_axis = Some(true);
+
+                                el.child(list)
                             }),
                     )
                     // Right-edge interactive Minimap
@@ -179,6 +221,10 @@ impl BatchDiffWorkspace {
                         ))
                     }),
             )
+            // Bottom interactive horizontal scrollbar (shown only when lines overflow horizontally)
+            .when(show_hscroll, |el| {
+                el.child(self.render_horiz_scrollbar(diff_arc.as_ref().unwrap(), cx))
+            })
     }
 
     fn render_file_header(
@@ -723,6 +769,143 @@ impl BatchDiffWorkspace {
         }
     }
 
+    fn horiz_geometry_with_fallback(&self, fallback_vp_w: f32) -> HorizScrollGeometry {
+        let Some(diff) = self.current_diff.as_ref() else {
+            return HorizScrollGeometry::compute(self.diff_mode, fallback_vp_w, 0, self.font_size);
+        };
+        let max_cols = match self.diff_mode {
+            DiffMode::Split => diff.max_split_cols,
+            DiffMode::Unified => diff.max_unified_cols,
+        };
+        let measured_w = self
+            .diff_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .map(|s| f32::from(s.item.width))
+            .filter(|&w| w > 40.0)
+            .or_else(|| {
+                let bw: f32 = self.hscroll_bounds.get().size.width.into();
+                (bw > 40.0).then_some(bw)
+            })
+            .unwrap_or(fallback_vp_w);
+        HorizScrollGeometry::compute(self.diff_mode, measured_w, max_cols, self.font_size)
+    }
+
+    pub fn max_horiz_offset(&self) -> f32 {
+        self.horiz_geometry_with_fallback(900.0).max_offset
+    }
+
+    pub fn scroll_diff_from_hscroll_x(&mut self, mouse_x: Pixels, cx: &mut Context<Self>) {
+        let bounds = self.hscroll_bounds.get();
+        let track_w: f32 = bounds.size.width.into();
+        if track_w <= 4.0 {
+            return;
+        }
+        let geom = self.horiz_geometry_with_fallback(track_w);
+        if !geom.is_scrollable() {
+            return;
+        }
+        let ox: f32 = bounds.origin.x.into();
+        let local_x = f32::from(mouse_x) - ox;
+        let next = geom.offset_for_local_x(track_w, local_x);
+        if (next - self.horiz_offset).abs() > 0.1 {
+            self.horiz_offset = next;
+            cx.notify();
+        }
+    }
+
+    fn render_horiz_scrollbar(
+        &self,
+        diff: &Arc<RenderedFileDiff>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mode = self.diff_mode;
+        let font_size = self.font_size;
+        let horiz_offset = self.horiz_offset;
+        let dragging = self.dragging_hscroll;
+        let max_cols = match mode {
+            DiffMode::Split => diff.max_split_cols,
+            DiffMode::Unified => diff.max_unified_cols,
+        };
+        let bounds_cell = self.hscroll_bounds.clone();
+
+        div()
+            .h(px(10.0))
+            .w_full()
+            .flex_shrink_0()
+            .bg(Palette::minimap_bg())
+            .border_t_1()
+            .border_color(Palette::border_subtle())
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("diff-hscroll-track")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            this.dragging_hscroll = true;
+                            this.scroll_diff_from_hscroll_x(ev.position.x, cx);
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_cell.set(bounds);
+                                bounds
+                            },
+                            move |bounds: Bounds<Pixels>, _, window, _| {
+                                let track_w: f32 = bounds.size.width.into();
+                                let track_h: f32 = bounds.size.height.into();
+                                let ox: f32 = bounds.origin.x.into();
+                                let oy: f32 = bounds.origin.y.into();
+                                if track_w <= 4.0 || track_h <= 2.0 {
+                                    return;
+                                }
+                                let geom =
+                                    HorizScrollGeometry::compute(mode, track_w, max_cols, font_size);
+                                let Some((thumb_x, thumb_w)) = geom.thumb(track_w, horiz_offset)
+                                else {
+                                    return;
+                                };
+                                let thumb_h = (track_h - 4.0).clamp(4.0, 6.0);
+                                let thumb_y = oy + (track_h - thumb_h) * 0.5;
+                                let color = if dragging {
+                                    Palette::accent_text()
+                                } else {
+                                    Palette::minimap_viewport_border()
+                                };
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(px(ox + thumb_x), px(thumb_y)),
+                                            size(px(thumb_w), px(thumb_h)),
+                                        ),
+                                        color,
+                                    )
+                                    .corner_radii(px(thumb_h * 0.5)),
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+            // Right corner spacer aligning with the 12px minimap
+            .child(
+                div()
+                    .w(px(12.0))
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_l_1()
+                    .border_color(Palette::border()),
+            )
+    }
+
     pub fn scroll_diff_from_minimap_y(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
         let Some(diff) = self.current_diff.as_ref() else {
             return;
@@ -1221,6 +1404,61 @@ fn render_hunk_header(
 }
 
 #[derive(Debug, Clone, Copy)]
+struct HorizScrollGeometry {
+    code_w: f32,
+    content_w: f32,
+    max_offset: f32,
+}
+
+impl HorizScrollGeometry {
+    fn compute(mode: DiffMode, viewport_w: f32, max_cols: usize, font_size: f32) -> Self {
+        let viewport_w = viewport_w.max(120.0);
+        let code_w = match mode {
+            DiffMode::Split => (viewport_w * 0.5 - 42.0 - 16.0 - 12.0).max(80.0),
+            DiffMode::Unified => (viewport_w - 40.0 - 40.0 - 18.0 - 16.0).max(80.0),
+        };
+        let content_w = if max_cols == 0 {
+            0.0
+        } else {
+            max_cols as f32 * (font_size * 0.62) + 28.0
+        };
+        let max_offset = (content_w - code_w).max(0.0);
+        Self {
+            code_w,
+            content_w,
+            max_offset,
+        }
+    }
+
+    fn is_scrollable(&self) -> bool {
+        self.max_offset > 0.5
+    }
+
+    fn thumb(&self, track_w: f32, offset: f32) -> Option<(f32, f32)> {
+        if !self.is_scrollable() || track_w <= 4.0 {
+            return None;
+        }
+        let ratio = (self.code_w / self.content_w.max(1.0)).clamp(0.05, 1.0);
+        let thumb_w = (ratio * track_w).clamp(32.0, track_w);
+        let frac = (offset / self.max_offset).clamp(0.0, 1.0);
+        let thumb_x = frac * (track_w - thumb_w);
+        Some((thumb_x, thumb_w))
+    }
+
+    fn offset_for_local_x(&self, track_w: f32, local_x: f32) -> f32 {
+        if !self.is_scrollable() || track_w <= 1.0 {
+            return 0.0;
+        }
+        let Some((_, thumb_w)) = self.thumb(track_w, 0.0) else {
+            return 0.0;
+        };
+        let usable = (track_w - thumb_w).max(1.0);
+        let centered_x = (local_x - thumb_w * 0.5).clamp(0.0, usable);
+        (centered_x / usable) * self.max_offset
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct MinimapGeometry {
     viewport_h: f32,
     row_h: f32,
@@ -1373,5 +1611,28 @@ mod tests {
                 (14, 15, LineKind::Added),
             ]
         );
+    }
+
+    #[test]
+    fn horiz_scroll_geometry_detects_overflow_and_maps_thumb() {
+        // Short line fits in unified 900px viewport -> no scrollbar
+        let short = HorizScrollGeometry::compute(DiffMode::Unified, 900.0, 60, 12.0);
+        assert!(!short.is_scrollable());
+        assert_eq!(short.thumb(900.0, 0.0), None);
+
+        // Long 180-col line overflows unified 900px viewport -> scrollbar appears
+        let long = HorizScrollGeometry::compute(DiffMode::Unified, 900.0, 180, 12.0);
+        assert!(long.is_scrollable());
+        let (x0, w) = long.thumb(900.0, 0.0).unwrap();
+        assert!((x0 - 0.0).abs() < 0.01);
+        assert!(w >= 32.0 && w < 900.0);
+
+        // At max offset, thumb reaches exact right edge
+        let (x_end, w_end) = long.thumb(900.0, long.max_offset).unwrap();
+        assert!((x_end + w_end - 900.0).abs() < 0.01);
+
+        // Clicking midpoint centers thumb -> offset is half of max_offset
+        let mid_off = long.offset_for_local_x(900.0, 450.0);
+        assert!((mid_off - long.max_offset * 0.5).abs() < 0.5);
     }
 }
