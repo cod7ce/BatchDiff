@@ -27,10 +27,13 @@ use gpui_component_assets::Assets as ComponentAssets;
 use ui::app_view::BatchDiffWorkspace;
 use ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CloseWindow, CopyAiReview, ExpandContext,
-    FocusFilter, FontSizeDown, FontSizeReset, FontSizeUp, InstallCli, NextFile, NextHunk, NextTab,
-    OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, Quit,
-    RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, StageSelectedFile, ToggleNotesPanel,
-    ToggleReviewed, ToggleSidebar, ToggleSplitMode, UnstageSelectedFile,
+    FocusFilter, FontSizeDown, FontSizeReset, FontSizeUp, InstallCli, NextFile, NextHunk,
+    NextScope, NextTab, OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk,
+    PrevScope, PrevTab, Quit,
+    RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, SelectTab1, SelectTab2, SelectTab3,
+    SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, StageSelectedFile,
+    ToggleNotesPanel, ToggleReviewed, ToggleShortcuts, ToggleSidebar, ToggleSplitMode,
+    UnstageSelectedFile,
 };
 
 const APP_NAME: &str = "BatchDiff · ONES";
@@ -322,21 +325,36 @@ fn workspace_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-w", CloseActiveTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-shift-[", PrevTab, None),
+        KeyBinding::new("cmd-1", SelectTab1, None),
+        KeyBinding::new("cmd-2", SelectTab2, None),
+        KeyBinding::new("cmd-3", SelectTab3, None),
+        KeyBinding::new("cmd-4", SelectTab4, None),
+        KeyBinding::new("cmd-5", SelectTab5, None),
+        KeyBinding::new("cmd-6", SelectTab6, None),
+        KeyBinding::new("cmd-7", SelectTab7, None),
+        KeyBinding::new("cmd-8", SelectTab8, None),
+        KeyBinding::new("cmd-9", SelectTab9, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-k", FocusFilter, None),
         KeyBinding::new("cmd-f", FocusFilter, None),
         KeyBinding::new("cmd-r", RefreshBatch, None),
         KeyBinding::new("cmd-down", NextFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("cmd-up", PrevFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("down", NextFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("up", PrevFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("j", NextFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("k", PrevFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("]", NextHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("[", PrevHunk, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("tab", NextScope, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("shift-tab", PrevScope, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("r", ToggleReviewed, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("a", StageSelectedFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("u", UnstageSelectedFile, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("s", ToggleSplitMode, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("e", ExpandContext, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("?", ToggleShortcuts, Some(WORKSPACE_NON_INPUT_CONTEXT)),
+        KeyBinding::new("shift-/", ToggleShortcuts, Some(WORKSPACE_NON_INPUT_CONTEXT)),
         KeyBinding::new("cmd-shift-n", ToggleNotesPanel, None),
         KeyBinding::new("cmd-shift-c", CopyAiReview, None),
         KeyBinding::new("cmd-o", OpenInEditor, None),
@@ -453,16 +471,22 @@ mod tests {
             "k",
             "]",
             "[",
+            "tab",
+            "shift-tab",
             "r",
             "a",
             "u",
             "s",
             "e",
+            "?",
+            "shift-/",
             "h",
             "l",
             "0",
             "left",
             "right",
+            "up",
+            "down",
             "cmd-down",
             "cmd-up",
         ] {
@@ -485,7 +509,7 @@ mod tests {
         }
 
         // Escape and global Cmd shortcuts remain available as fallbacks/app-level actions.
-        for key in ["escape", "cmd-k", "cmd-f", "cmd-t", "cmd-,"] {
+        for key in ["escape", "cmd-k", "cmd-f", "cmd-t", "cmd-,", "cmd-1", "cmd-9"] {
             let ks = Keystroke::parse(key).unwrap();
             let (input_matches, _) = keymap.bindings_for_input(&[ks], &inside_input);
             assert!(

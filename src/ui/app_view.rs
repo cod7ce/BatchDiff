@@ -35,10 +35,12 @@ use crate::syntax::build_rendered_diff;
 use crate::theme::{Palette, ThemePalette};
 use crate::ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CopyAiReview, ExpandContext, FocusFilter,
-    FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextTab, OpenInEditor,
-    OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, RefreshBatch, ScrollHorizReset,
-    ScrollLeft, ScrollRight, StageSelectedFile, ToggleNotesPanel, ToggleReviewed, ToggleSidebar,
-    ToggleSplitMode, UnstageSelectedFile,
+    FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextScope, NextTab,
+    OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevScope, PrevTab,
+    RefreshBatch, ScrollHorizReset,
+    ScrollLeft, ScrollRight, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
+    SelectTab6, SelectTab7, SelectTab8, SelectTab9, StageSelectedFile, ToggleNotesPanel,
+    ToggleReviewed, ToggleShortcuts, ToggleSidebar, ToggleSplitMode, UnstageSelectedFile,
 };
 use crate::updates::Updater;
 use crate::watcher::BatchWatcher;
@@ -67,8 +69,6 @@ pub enum SidebarRow {
         branch: String,
         remote: BranchRemoteInfo,
         file_count: usize,
-        has_unstaged: bool,
-        has_staged: bool,
         collapsed: bool,
         is_clean: bool,
         has_error: bool,
@@ -131,6 +131,8 @@ pub struct BatchDiffWorkspace {
     pub launcher_query: String,
     pub tab_context_menu: Option<(usize, Point<Pixels>)>,
     pub repo_context_menu: Option<(String, PathBuf, Point<Pixels>)>,
+    pub file_context_menu: Option<(ChangedFile, Point<Pixels>)>,
+    pub show_shortcuts_popover: bool,
     pub show_preferences: bool,
     pub preferences_tab: PreferencesTab,
     pub theme_mode: ThemeMode,
@@ -159,6 +161,7 @@ pub struct BatchDiffWorkspace {
     pub context_lines: usize,
     pub diff_cache: HashMap<(FileKey, DiffScope, Option<String>, usize), Arc<RenderedFileDiff>>,
     pub active_hunk_cursor: usize,
+    pub hunk_focus_active: bool,
     pub selected_line_no: Option<usize>,
     pub horiz_offset: f32,
 
@@ -410,6 +413,8 @@ impl BatchDiffWorkspace {
             launcher_query: String::new(),
             tab_context_menu: None,
             repo_context_menu: None,
+            file_context_menu: None,
+            show_shortcuts_popover: false,
             show_preferences: false,
             preferences_tab: PreferencesTab::Appearance,
             theme_mode: initial_theme_mode,
@@ -434,6 +439,7 @@ impl BatchDiffWorkspace {
             context_lines: 3,
             diff_cache: HashMap::new(),
             active_hunk_cursor: 0,
+            hunk_focus_active: false,
             selected_line_no: None,
             horiz_offset: 0.0,
             sidebar_scroll: UniformListScrollHandle::new(),
@@ -1187,8 +1193,6 @@ impl BatchDiffWorkspace {
 
                 self.total_matching_files += repo_file_count;
                 let collapsed = self.closed_repos.contains(&repo.repo_name);
-                let has_unstaged = repo.files.iter().any(|f| f.can_stage());
-                let has_staged = repo.files.iter().any(|f| f.can_unstage());
 
                 self.sidebar_rows.push(SidebarRow::RepoHeader {
                     repo_name: repo.repo_name.clone(),
@@ -1196,8 +1200,6 @@ impl BatchDiffWorkspace {
                     branch: repo.branch.clone(),
                     remote: repo.remote.clone(),
                     file_count: repo_file_count,
-                    has_unstaged,
-                    has_staged,
                     collapsed,
                     is_clean,
                     has_error: repo.error.is_some(),
@@ -1259,8 +1261,6 @@ impl BatchDiffWorkspace {
 
             self.total_matching_files += matching_files.len();
             let collapsed = self.closed_repos.contains(&repo.repo_name);
-            let has_unstaged = repo.files.iter().any(|f| f.can_stage());
-            let has_staged = repo.files.iter().any(|f| f.can_unstage());
 
             self.sidebar_rows.push(SidebarRow::RepoHeader {
                 repo_name: repo.repo_name.clone(),
@@ -1268,8 +1268,6 @@ impl BatchDiffWorkspace {
                 branch: repo.branch.clone(),
                 remote: repo.remote.clone(),
                 file_count: matching_files.len(),
-                has_unstaged,
-                has_staged,
                 collapsed,
                 is_clean,
                 has_error: repo.error.is_some(),
@@ -1311,6 +1309,7 @@ impl BatchDiffWorkspace {
         self.selected_commit_hash = commit_hash.clone();
         self.context_lines = 3;
         self.active_hunk_cursor = 0;
+        self.hunk_focus_active = false;
         self.selected_line_no = None;
         self.horiz_offset = 0.0;
 
@@ -1415,9 +1414,26 @@ impl BatchDiffWorkspace {
         let len = indices.len() as isize;
         let next = ((self.active_hunk_cursor as isize + delta).rem_euclid(len)) as usize;
         self.active_hunk_cursor = next;
+        self.hunk_focus_active = true;
         let row_idx = indices[next];
         self.diff_scroll
             .scroll_to_item(row_idx, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn focus_hunk(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
+        let Some(diff) = &self.current_diff else {
+            return;
+        };
+        let len = match self.diff_mode {
+            DiffMode::Split => diff.split_hunk_indices.len(),
+            DiffMode::Unified => diff.unified_hunk_indices.len(),
+        };
+        if hunk_idx >= len {
+            return;
+        }
+        self.active_hunk_cursor = hunk_idx;
+        self.hunk_focus_active = true;
         cx.notify();
     }
 
@@ -1691,6 +1707,7 @@ impl BatchDiffWorkspace {
         self.store.diff_mode = mode;
         self.store.save();
         self.active_hunk_cursor = 0;
+        self.hunk_focus_active = false;
         self.horiz_offset = self.horiz_offset.min(self.max_horiz_offset());
         self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -1896,14 +1913,25 @@ impl BatchDiffWorkspace {
         self.launch_in_configured_editor(full, name, cx);
     }
 
-    pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.selected_file() else {
-            return;
-        };
-        let text = match self.selected_line_no {
-            Some(ln) => format!("{}/{}:{}", file.key.repo_name, file.key.rel_path, ln),
-            None => format!("{}/{}", file.key.repo_name, file.key.rel_path),
-        };
+    pub fn reveal_file_in_finder(&mut self, full_path: PathBuf, cx: &mut Context<Self>) {
+        let _ = Command::new("open").arg("-R").arg(&full_path).spawn();
+        let label = full_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        self.set_toast(
+            if is_zh() {
+                format!("已在 Finder 中定位 {label}")
+            } else {
+                format!("Revealed {label} in Finder")
+            },
+            cx,
+        );
+    }
+
+    pub fn copy_file_absolute_path(&mut self, file: &ChangedFile, cx: &mut Context<Self>) {
+        let text = file.repo_path.join(&file.key.rel_path).display().to_string();
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         self.set_toast(
             if is_zh() {
@@ -1913,6 +1941,13 @@ impl BatchDiffWorkspace {
             },
             cx,
         );
+    }
+
+    pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.selected_file().cloned() else {
+            return;
+        };
+        self.copy_file_absolute_path(&file, cx);
     }
 
     pub fn submit_review_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2016,19 +2051,57 @@ impl BatchDiffWorkspace {
     }
 
     fn on_next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_launcher || self.show_preferences {
+            return;
+        }
         self.step_file(1, cx);
     }
 
     fn on_prev_file(&mut self, _: &PrevFile, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_launcher || self.show_preferences {
+            return;
+        }
         self.step_file(-1, cx);
     }
 
     fn on_next_hunk(&mut self, _: &NextHunk, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_launcher || self.show_preferences {
+            return;
+        }
         self.step_hunk(1, cx);
     }
 
     fn on_prev_hunk(&mut self, _: &PrevHunk, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_launcher || self.show_preferences {
+            return;
+        }
         self.step_hunk(-1, cx);
+    }
+
+    fn cycle_scope(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.show_launcher || self.show_preferences {
+            return;
+        }
+        const ORDER: [DiffScope; 4] = [
+            DiffScope::Unstaged,
+            DiffScope::Staged,
+            DiffScope::Committed,
+            DiffScope::All,
+        ];
+        let cur = ORDER
+            .iter()
+            .position(|&s| s == self.diff_scope)
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(ORDER.len() as isize) as usize;
+        self.set_scope(ORDER[next], cx);
+    }
+
+    fn on_next_scope(&mut self, _: &NextScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_scope(1, cx);
+    }
+
+    fn on_prev_scope(&mut self, _: &PrevScope, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_scope(-1, cx);
     }
 
     fn on_toggle_reviewed(&mut self, _: &ToggleReviewed, _: &mut Window, cx: &mut Context<Self>) {
@@ -2084,6 +2157,14 @@ impl BatchDiffWorkspace {
         } else {
             self.focus.focus(window);
         }
+        cx.notify();
+    }
+
+    fn on_toggle_shortcuts(&mut self, _: &ToggleShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        self.tab_context_menu = None;
+        self.repo_context_menu = None;
+        self.file_context_menu = None;
+        self.show_shortcuts_popover = !self.show_shortcuts_popover;
         cx.notify();
     }
 
@@ -2166,6 +2247,52 @@ impl BatchDiffWorkspace {
             let prev = (self.active_tab_idx + self.open_tabs.len() - 1) % self.open_tabs.len();
             self.activate_tab(prev, cx);
         }
+    }
+
+    fn select_tab_by_number(&mut self, num: usize, cx: &mut Context<Self>) {
+        if self.open_tabs.is_empty() {
+            return;
+        }
+        let target_idx = if num >= 9 {
+            Some(self.open_tabs.len() - 1)
+        } else {
+            let idx = num.saturating_sub(1);
+            (idx < self.open_tabs.len()).then_some(idx)
+        };
+        if let Some(idx) = target_idx {
+            self.tab_context_menu = None;
+            self.repo_context_menu = None;
+            self.file_context_menu = None;
+            self.activate_tab(idx, cx);
+        }
+    }
+
+    fn on_select_tab_1(&mut self, _: &SelectTab1, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(1, cx);
+    }
+    fn on_select_tab_2(&mut self, _: &SelectTab2, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(2, cx);
+    }
+    fn on_select_tab_3(&mut self, _: &SelectTab3, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(3, cx);
+    }
+    fn on_select_tab_4(&mut self, _: &SelectTab4, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(4, cx);
+    }
+    fn on_select_tab_5(&mut self, _: &SelectTab5, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(5, cx);
+    }
+    fn on_select_tab_6(&mut self, _: &SelectTab6, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(6, cx);
+    }
+    fn on_select_tab_7(&mut self, _: &SelectTab7, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(7, cx);
+    }
+    fn on_select_tab_8(&mut self, _: &SelectTab8, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(8, cx);
+    }
+    fn on_select_tab_9(&mut self, _: &SelectTab9, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_by_number(9, cx);
     }
 
     pub fn open_preferences_tab(
@@ -2452,12 +2579,16 @@ impl BatchDiffWorkspace {
             || self.show_preferences
             || self.tab_context_menu.is_some()
             || self.repo_context_menu.is_some()
+            || self.file_context_menu.is_some()
+            || self.show_shortcuts_popover
         {
             self.show_launcher = false;
             self.show_notes_panel = false;
             self.show_preferences = false;
             self.tab_context_menu = None;
             self.repo_context_menu = None;
+            self.file_context_menu = None;
+            self.show_shortcuts_popover = false;
         }
         self.focus.focus(window);
         cx.notify();
@@ -2622,6 +2753,8 @@ impl BatchDiffWorkspace {
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.repo_context_menu = None;
+                                    this.file_context_menu = None;
+                                    this.show_shortcuts_popover = false;
                                     this.tab_context_menu = Some((tab_ix, ev.position));
                                     cx.notify();
                                 }),
@@ -3362,6 +3495,25 @@ impl BatchDiffWorkspace {
             format!("Open in {editor_label}")
         };
 
+        let (repo_branch, has_unstaged, has_staged) = self
+            .active_batch()
+            .and_then(|b| b.repos.iter().find(|r| r.repo_name == repo_name))
+            .map(|r| {
+                (
+                    r.branch.clone(),
+                    r.files.iter().any(|f| f.can_stage()),
+                    r.files.iter().any(|f| f.can_unstage()),
+                )
+            })
+            .unwrap_or_else(|| (String::new(), false, false));
+        let repo_stage_action: Option<bool> = match self.diff_scope {
+            DiffScope::Unstaged if has_unstaged => Some(true),
+            DiffScope::Staged if has_staged => Some(false),
+            DiffScope::All if has_unstaged => Some(true),
+            DiffScope::All if has_staged => Some(false),
+            _ => None,
+        };
+
         let can_remove_from_group = self.active_batch().is_some_and(|b| {
             matches!(
                 b.origin,
@@ -3369,12 +3521,15 @@ impl BatchDiffWorkspace {
             )
         });
 
-        let menu_width = px(216.0);
-        let est_height = if can_remove_from_group {
-            px(194.0)
-        } else {
-            px(158.0)
-        };
+        let menu_width = px(236.0);
+        let mut est_h = 162.0;
+        if repo_stage_action.is_some() {
+            est_h += 30.0;
+        }
+        if can_remove_from_group {
+            est_h += 36.0;
+        }
+        let est_height = px(est_h);
         let win_w = window.bounds().size.width;
         let win_h = window.bounds().size.height;
         let left = pos
@@ -3388,6 +3543,8 @@ impl BatchDiffWorkspace {
 
         let rn_fetch = repo_name.clone();
         let rp_fetch = repo_path.clone();
+        let rn_stage = repo_name.clone();
+        let rp_stage = repo_path.clone();
         let rn_open = repo_name.clone();
         let rp_open = repo_path.clone();
         let rp_finder = repo_path.clone();
@@ -3438,16 +3595,39 @@ impl BatchDiffWorkspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    // Repo name caption
+                    // Repo name + branch caption
                     .child(
                         div()
                             .px(px(10.0))
                             .py(px(4.0))
-                            .text_size(px(10.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(Palette::text_dim())
-                            .truncate()
-                            .child(repo_name),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_dim())
+                                    .child(repo_name),
+                            )
+                            .when(!repo_branch.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(0.5))
+                                        .rounded(px(3.5))
+                                        .bg(Palette::control_bg())
+                                        .flex_shrink_0()
+                                        .font_family("Menlo")
+                                        .text_size(px(9.5))
+                                        .text_color(Palette::accent_text())
+                                        .child(format!("⎇ {repo_branch}")),
+                                )
+                            }),
                     )
                     // 1. Fetch remote status (single repo)
                     .child(
@@ -3501,6 +3681,69 @@ impl BatchDiffWorkspace {
                             } else {
                                 t("Fetch Remote (git fetch)")
                             }),
+                    )
+                    // 1b. Stage / Unstage all changes in repo (moved from inline hover icon)
+                    .when_some(repo_stage_action, |el, is_stage| {
+                        el.child(
+                            div()
+                                .id("ctx-repo-stage-all")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.repo_context_menu = None;
+                                    if is_stage {
+                                        this.stage_repo_all(
+                                            rn_stage.clone(),
+                                            rp_stage.clone(),
+                                            cx,
+                                        );
+                                    } else {
+                                        this.unstage_repo_all(
+                                            rn_stage.clone(),
+                                            rp_stage.clone(),
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(if is_stage {
+                                            Palette::add_text()
+                                        } else {
+                                            Palette::text_muted()
+                                        })
+                                        .child(if is_stage { "+" } else { "−" }),
+                                )
+                                .child(if is_stage {
+                                    t("Stage all in repo")
+                                } else {
+                                    t("Unstage all in repo")
+                                }),
+                        )
+                    })
+                    // Separator between Git actions and external tools
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .my(px(2.0))
+                            .mx(px(6.0))
+                            .bg(Palette::border_subtle()),
                     )
                     // 2. Open repo folder in configured external editor
                     .child(
@@ -3558,14 +3801,6 @@ impl BatchDiffWorkspace {
                                     .text_color(Palette::text_muted()),
                             )
                             .child(t("Reveal in Finder")),
-                    )
-                    // Separator
-                    .child(
-                        div()
-                            .h(px(1.0))
-                            .my(px(2.0))
-                            .mx(px(6.0))
-                            .bg(Palette::border_subtle()),
                     )
                     // 4. Configure external editor
                     .child(
@@ -3644,13 +3879,562 @@ impl BatchDiffWorkspace {
             )
     }
 
-    fn render_statusbar(&self) -> impl IntoElement {
+    fn render_file_context_menu(
+        &self,
+        file: ChangedFile,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let batch_id = self
+            .active_batch()
+            .map(|b| b.id.clone())
+            .unwrap_or_default();
+        let is_reviewed = self.store.is_reviewed(&batch_id, &file.key);
+        let (add_cnt, del_cnt) = file.stats_for_scope(self.diff_scope);
+        let show_stage =
+            !matches!(self.diff_scope, DiffScope::Staged | DiffScope::Committed) && file.can_stage();
+        let show_unstage =
+            matches!(self.diff_scope, DiffScope::Staged | DiffScope::All) && file.can_unstage();
+
+        let editor_label = self
+            .store
+            .external_editor
+            .display_name(&self.store.custom_editor_command, is_zh());
+        let open_editor_label = if is_zh() {
+            if self.store.external_editor == ExternalEditor::System {
+                "在外部编辑器中打开".to_string()
+            } else {
+                format!("在 {editor_label} 中打开")
+            }
+        } else if self.store.external_editor == ExternalEditor::System {
+            "Open in External Editor".to_string()
+        } else {
+            format!("Open in {editor_label}")
+        };
+
+        let menu_width = px(224.0);
+        let mut est_h = 158.0;
+        if show_stage {
+            est_h += 28.0;
+        }
+        if show_unstage {
+            est_h += 28.0;
+        }
+        let est_height = px(est_h);
+        let win_w = window.bounds().size.width;
+        let win_h = window.bounds().size.height;
+        let left = pos
+            .x
+            .min((win_w - menu_width - px(8.0)).max(px(8.0)))
+            .max(px(8.0));
+        let top = pos
+            .y
+            .min((win_h - est_height - px(8.0)).max(px(32.0)))
+            .max(px(32.0));
+
+        let file_stage = file.clone();
+        let file_unstage = file.clone();
+        let key_rev = file.key.clone();
+        let file_copy = file.clone();
+        let full_path_open = file.repo_path.join(&file.key.rel_path);
+        let full_path_finder = full_path_open.clone();
+        let file_name_open = file.file_name.clone();
+
+        div()
+            .id("file-context-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.file_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.file_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("file-context-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(menu_width)
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Filename + stats caption
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_dim())
+                                    .child(file.file_name),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .flex_shrink_0()
+                                    .font_family("Menlo")
+                                    .text_size(px(9.5))
+                                    .child(
+                                        div()
+                                            .text_color(Palette::add_text())
+                                            .child(format!("+{add_cnt}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(Palette::del_text())
+                                            .child(format!("-{del_cnt}")),
+                                    ),
+                            ),
+                    )
+                    // Stage file
+                    .when(show_stage, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-file-stage")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.file_context_menu = None;
+                                    this.stage_file_item(file_stage.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .w(px(12.0))
+                                                .flex()
+                                                .justify_center()
+                                                .font_family("Menlo")
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(Palette::add_text())
+                                                .child("+"),
+                                        )
+                                        .child(t("Stage file")),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("A"),
+                                ),
+                        )
+                    })
+                    // Unstage file
+                    .when(show_unstage, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-file-unstage")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.file_context_menu = None;
+                                    this.unstage_file_item(file_unstage.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .w(px(12.0))
+                                                .flex()
+                                                .justify_center()
+                                                .font_family("Menlo")
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(Palette::text_muted())
+                                                .child("−"),
+                                        )
+                                        .child(t("Unstage file")),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .text_size(px(10.0))
+                                        .text_color(Palette::text_dim())
+                                        .child("U"),
+                                ),
+                        )
+                    })
+                    // Mark / Unmark reviewed
+                    .child(
+                        div()
+                            .id("ctx-file-reviewed")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_primary())
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.file_context_menu = None;
+                                this.toggle_reviewed_for(key_rev.clone(), cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(px(12.0))
+                                            .flex()
+                                            .justify_center()
+                                            .text_color(if is_reviewed {
+                                                Palette::add_text()
+                                            } else {
+                                                Palette::text_muted()
+                                            })
+                                            .child(if is_reviewed { "✓" } else { "○" }),
+                                    )
+                                    .child(if is_reviewed {
+                                        t("Unmark Reviewed")
+                                    } else {
+                                        t("Mark as Reviewed")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Menlo")
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::text_dim())
+                                    .child("R"),
+                            ),
+                    )
+                    // Separator
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .my(px(2.0))
+                            .mx(px(6.0))
+                            .bg(Palette::border_subtle()),
+                    )
+                    // Copy absolute path
+                    .child(
+                        div()
+                            .id("ctx-file-copy-path")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.file_context_menu = None;
+                                this.copy_file_absolute_path(&file_copy, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/copy.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(t("Copy Absolute Path")),
+                    )
+                    // Open in external editor
+                    .child(
+                        div()
+                            .id("ctx-file-open-editor")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.file_context_menu = None;
+                                this.launch_in_configured_editor(
+                                    full_path_open.clone(),
+                                    file_name_open.clone(),
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        svg()
+                                            .path("icons/external.svg")
+                                            .size(px(12.0))
+                                            .flex_shrink_0()
+                                            .text_color(Palette::text_muted()),
+                                    )
+                                    .child(div().min_w_0().truncate().child(open_editor_label)),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Menlo")
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::text_dim())
+                                    .flex_shrink_0()
+                                    .child("⌘O"),
+                            ),
+                    )
+                    // Reveal in Finder
+                    .child(
+                        div()
+                            .id("ctx-file-reveal-finder")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.file_context_menu = None;
+                                this.reveal_file_in_finder(full_path_finder.clone(), cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(t("Reveal in Finder")),
+                    ),
+            )
+    }
+
+    fn render_shortcuts_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: &[(&'static str, &'static str)] = &[
+            ("Switch files", "J/K · ↑↓"),
+            ("Switch hunks", "[ / ]"),
+            ("Stage / Unstage", "A / U"),
+            ("Toggle reviewed", "R"),
+            ("Split / Unified", "S"),
+            ("Expand context", "E"),
+            ("Filter files", "⌘K"),
+            ("New tab / group", "⌘T"),
+            ("Switch tabs", "⌘1–9"),
+            ("Switch scope", "Tab"),
+            ("Manual refresh", "⌘R"),
+            ("Open in editor", "⌘O"),
+            ("Reset font size", "⌘0"),
+            ("Toggle shortcuts", "?"),
+        ];
+
+        div()
+            .id("shortcuts-popover-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_shortcuts_popover = false;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.show_shortcuts_popover = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("shortcuts-popover")
+                    .absolute()
+                    .right(px(12.0))
+                    .bottom(px(30.0))
+                    .w(px(340.0))
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_primary())
+                            .child(t("Keyboard Shortcuts")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .children(items.chunks(2).map(|pair| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(14.0))
+                                    .children(pair.iter().map(|&(label, keys)| {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(11.0))
+                                                    .text_color(Palette::text_secondary())
+                                                    .child(t(label)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(3.5))
+                                                    .bg(Palette::control_bg())
+                                                    .border_1()
+                                                    .border_color(Palette::border())
+                                                    .flex_shrink_0()
+                                                    .font_family("Menlo")
+                                                    .text_size(px(9.5))
+                                                    .text_color(Palette::text_primary())
+                                                    .child(keys),
+                                            )
+                                    }))
+                            })),
+                    ),
+            )
+    }
+
+    fn render_statusbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let source = self
             .active_batch()
             .map(|b| b.source_label.clone())
             .unwrap_or_else(|| "~/.t3/worktrees".to_string());
+        let repo_count = self
+            .active_batch()
+            .map(|b| b.total_repo_count())
+            .unwrap_or(0);
+        let active_branch: Option<String> = self
+            .selected_file()
+            .and_then(|f| {
+                self.active_batch().and_then(|b| {
+                    b.repos
+                        .iter()
+                        .find(|r| r.repo_name == f.key.repo_name)
+                        .map(|r| r.branch.clone())
+                })
+            })
+            .filter(|b| !b.is_empty());
+
         let watching = self.watcher.is_some();
+        let watch_tip = if watching {
+            format!("{} · {source}", t("FSEvents live"))
+        } else {
+            format!("{} · {source}", t("Manual refresh"))
+        };
         let toast = self.active_toast().map(|s| s.to_string());
+        let ctx_label = if is_zh() {
+            format!("上下文 {}行", self.context_lines)
+        } else {
+            format!("Context {}L", self.context_lines)
+        };
+        let font_label = format!("{}px", self.font_size.round() as i32);
+        let repo_count_label = if is_zh() {
+            format!("{repo_count} 仓库")
+        } else {
+            format!("{repo_count} repos")
+        };
 
         div()
             .h(px(24.0))
@@ -3658,22 +4442,34 @@ impl BatchDiffWorkspace {
             .bg(Palette::statusbar_bg())
             .border_t_1()
             .border_color(Palette::border())
-            .px(px(12.0))
+            .px(px(10.0))
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .text_size(px(10.5))
             .text_color(Palette::text_muted())
+            // Left: Live dot (tooltip only) · Active branch · Repo count or Toast
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(7.0))
                     .child(
                         div()
+                            .id("sb-watch-dot")
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .justify_center()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(watch_tip.clone()).build(window, cx)
+                            })
                             .child(
                                 div()
                                     .w(px(6.0))
@@ -3684,35 +4480,131 @@ impl BatchDiffWorkspace {
                                     } else {
                                         Palette::text_dim()
                                     }),
-                            )
-                            .child(source),
+                            ),
                     )
-                    .child(if watching {
-                        t("FSEvents live")
-                    } else {
-                        t("Manual refresh")
+                    .when_some(active_branch, |el, branch| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family("Menlo")
+                                .text_size(px(10.0))
+                                .text_color(Palette::text_secondary())
+                                .child(format!("⎇ {branch}")),
+                        )
+                        .child(div().text_color(Palette::border_strong()).child("·"))
                     })
                     .child(match toast {
-                        Some(msg) => div().text_color(Palette::accent_text()).child(msg),
+                        Some(msg) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(Palette::accent_text())
+                            .child(msg),
                         None => div()
+                            .flex_shrink_0()
                             .text_color(Palette::text_dim())
-                            .child(t("Safe review · Staging")),
+                            .child(repo_count_label),
                     }),
             )
+            // Right: Context lines (click to expand) · Font size (click to reset) · ? Shortcuts
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .text_color(Palette::text_dim())
-                    .child(t("⌘T New Tab/Group"))
-                    .child(t("⌘R Refresh"))
-                    .child(t("J/K Files"))
-                    .child(t("[/] Hunks"))
-                    .child(t("R Reviewed"))
-                    .child(t("A/U Stage/Unstage"))
-                    .child(t("S Split/Unified"))
-                    .child(t("⌘K Filter")),
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .id("sb-context-lines")
+                            .px(px(4.0))
+                            .rounded(px(3.5))
+                            .cursor_pointer()
+                            .text_color(Palette::text_dim())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .tooltip(|window, cx| {
+                                Tooltip::new(t("Click to expand diff context (E)"))
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.expand_context(cx);
+                            }))
+                            .child(ctx_label),
+                    )
+                    .child(div().text_color(Palette::border_strong()).child("·"))
+                    .child(
+                        div()
+                            .id("sb-font-size")
+                            .px(px(4.0))
+                            .rounded(px(3.5))
+                            .cursor_pointer()
+                            .font_family("Menlo")
+                            .text_size(px(10.0))
+                            .text_color(Palette::text_dim())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .tooltip(|window, cx| {
+                                Tooltip::new(t("Adjust with ⌘+ / ⌘-, click to reset (⌘0)"))
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.font_size = 12.0;
+                                cx.notify();
+                            }))
+                            .child(font_label),
+                    )
+                    .child(div().text_color(Palette::border_strong()).child("·"))
+                    .child(
+                        div()
+                            .id("sb-shortcuts-btn")
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if self.show_shortcuts_popover {
+                                Palette::seg_active_bg()
+                            } else {
+                                Palette::control_bg()
+                            })
+                            .border_1()
+                            .border_color(if self.show_shortcuts_popover {
+                                Palette::seg_active_border()
+                            } else {
+                                Palette::border()
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(px(10.0))
+                            .text_color(if self.show_shortcuts_popover {
+                                Palette::seg_active_text()
+                            } else {
+                                Palette::text_muted()
+                            })
+                            .hover(|s| {
+                                s.bg(Palette::control_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tab_context_menu = None;
+                                this.repo_context_menu = None;
+                                this.file_context_menu = None;
+                                this.show_shortcuts_popover = !this.show_shortcuts_popover;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .font_family("Menlo")
+                                    .text_size(px(9.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("?"),
+                            )
+                            .child(t("Shortcuts")),
+                    ),
             )
     }
 }
@@ -3753,6 +4645,15 @@ impl Render for BatchDiffWorkspace {
             .on_action(cx.listener(Self::on_close_active_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_select_tab_1))
+            .on_action(cx.listener(Self::on_select_tab_2))
+            .on_action(cx.listener(Self::on_select_tab_3))
+            .on_action(cx.listener(Self::on_select_tab_4))
+            .on_action(cx.listener(Self::on_select_tab_5))
+            .on_action(cx.listener(Self::on_select_tab_6))
+            .on_action(cx.listener(Self::on_select_tab_7))
+            .on_action(cx.listener(Self::on_select_tab_8))
+            .on_action(cx.listener(Self::on_select_tab_9))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_filter))
             .on_action(cx.listener(Self::on_refresh))
@@ -3760,12 +4661,15 @@ impl Render for BatchDiffWorkspace {
             .on_action(cx.listener(Self::on_prev_file))
             .on_action(cx.listener(Self::on_next_hunk))
             .on_action(cx.listener(Self::on_prev_hunk))
+            .on_action(cx.listener(Self::on_next_scope))
+            .on_action(cx.listener(Self::on_prev_scope))
             .on_action(cx.listener(Self::on_toggle_reviewed))
             .on_action(cx.listener(Self::on_stage_selected_file))
             .on_action(cx.listener(Self::on_unstage_selected_file))
             .on_action(cx.listener(Self::on_toggle_split))
             .on_action(cx.listener(Self::on_expand_context))
             .on_action(cx.listener(Self::on_toggle_notes))
+            .on_action(cx.listener(Self::on_toggle_shortcuts))
             .on_action(cx.listener(Self::on_copy_ai_review))
             .on_action(cx.listener(Self::on_open_editor))
             .on_action(cx.listener(Self::on_font_up))
@@ -3837,7 +4741,7 @@ impl Render for BatchDiffWorkspace {
                                 el.child(self.render_notes_drawer(cx))
                             }),
                     )
-                    .child(self.render_statusbar()),
+                    .child(self.render_statusbar(cx)),
             )
             // Zero-gap 5px resize sash straddling the exact 1px sidebar border
             .when(!self.sidebar_collapsed, |el| {
@@ -3880,6 +4784,14 @@ impl Render for BatchDiffWorkspace {
                     el.child(self.render_repo_context_menu(repo_name, repo_path, pos, window, cx))
                 },
             )
+            // Right-click Context Menu for Files
+            .when_some(self.file_context_menu.clone(), |el, (file, pos)| {
+                el.child(self.render_file_context_menu(file, pos, window, cx))
+            })
+            // Floating Keyboard Shortcuts Popover
+            .when(self.show_shortcuts_popover, |el| {
+                el.child(self.render_shortcuts_popover(cx))
+            })
     }
 }
 

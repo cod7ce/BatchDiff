@@ -215,31 +215,51 @@ impl BatchDiffWorkspace {
                                 let font_size = self.font_size;
                                 let sel_line = self.selected_line_no;
                                 let horiz_offset = self.horiz_offset;
+                                let active_hunk = self.hunk_focus_active.then_some(self.active_hunk_cursor);
 
                                 let mut list = uniform_list(
                                     "diff-virtual-list",
                                     row_count,
                                     cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                                        let hunk_indices = match mode {
+                                            DiffMode::Split => &diff_for_list.split_hunk_indices,
+                                            DiffMode::Unified => &diff_for_list.unified_hunk_indices,
+                                        };
+                                        let hunk_total = hunk_indices.len();
                                         range
-                                            .map(|ix| match mode {
-                                                DiffMode::Split => render_split_row(
-                                                    ix,
-                                                    &diff_for_list.split_rows[ix],
-                                                    font_size,
-                                                    row_height,
-                                                    sel_line,
-                                                    horiz_offset,
-                                                    cx,
-                                                ),
-                                                DiffMode::Unified => render_unified_row(
-                                                    ix,
-                                                    &diff_for_list.unified_rows[ix],
-                                                    font_size,
-                                                    row_height,
-                                                    sel_line,
-                                                    horiz_offset,
-                                                    cx,
-                                                ),
+                                            .map(|ix| {
+                                                let hunk_info = hunk_indices
+                                                    .binary_search(&ix)
+                                                    .ok()
+                                                    .map(|hunk_idx| {
+                                                        (
+                                                            hunk_idx,
+                                                            hunk_total,
+                                                            active_hunk == Some(hunk_idx),
+                                                        )
+                                                    });
+                                                match mode {
+                                                    DiffMode::Split => render_split_row(
+                                                        ix,
+                                                        &diff_for_list.split_rows[ix],
+                                                        font_size,
+                                                        row_height,
+                                                        sel_line,
+                                                        horiz_offset,
+                                                        hunk_info,
+                                                        cx,
+                                                    ),
+                                                    DiffMode::Unified => render_unified_row(
+                                                        ix,
+                                                        &diff_for_list.unified_rows[ix],
+                                                        font_size,
+                                                        row_height,
+                                                        sel_line,
+                                                        horiz_offset,
+                                                        hunk_info,
+                                                        cx,
+                                                    ),
+                                                }
                                             })
                                             .collect()
                                     }),
@@ -382,7 +402,7 @@ impl BatchDiffWorkspace {
                     .items_center()
                     .gap(px(6.0))
                     .flex_shrink_0()
-                    // Copy path:line button
+                    // Copy absolute path button
                     .child(
                         div()
                             .id("btn-copy-path")
@@ -409,34 +429,6 @@ impl BatchDiffWorkspace {
                                     .text_color(Palette::text_muted()),
                             )
                             .child(t("Copy")),
-                    )
-                    // Open in external editor button
-                    .child(
-                        div()
-                            .id("btn-open-editor")
-                            .h(px(23.0))
-                            .px(px(7.0))
-                            .rounded(px(5.0))
-                            .bg(Palette::control_bg())
-                            .border_1()
-                            .border_color(Palette::border_strong())
-                            .hover(|s| s.bg(Palette::control_hover()))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .text_size(px(10.5))
-                            .text_color(Palette::text_secondary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_selected_in_editor(cx);
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/external.svg")
-                                    .size(px(11.0))
-                                    .text_color(Palette::text_muted()),
-                            )
-                            .child(t("Open")),
                     )
                     // Stage / Unstage current file button(s)
                     .when(show_stage, |el| {
@@ -652,9 +644,22 @@ impl BatchDiffWorkspace {
                     )
                     .child(
                         div()
+                            .px(px(5.0))
+                            .py(px(0.5))
+                            .rounded(px(3.5))
+                            .when(self.hunk_focus_active, |el| {
+                                el.bg(Palette::accent_soft_bg())
+                                    .border_1()
+                                    .border_color(Palette::accent_soft_border())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                            })
                             .font_family("Menlo")
                             .text_size(px(9.5))
-                            .text_color(Palette::text_muted())
+                            .text_color(if self.hunk_focus_active {
+                                Palette::accent_text()
+                            } else {
+                                Palette::text_muted()
+                            })
                             .child(if is_zh() {
                                 format!("变更块 {cur}/{hunk_total}")
                             } else {
@@ -1050,6 +1055,22 @@ impl BatchDiffWorkspace {
             DiffMode::Split => &diff.split_marks,
             DiffMode::Unified => &diff.unified_marks,
         }));
+        let active_hunk_range: Option<(usize, usize)> = if self.hunk_focus_active {
+            let indices = match self.diff_mode {
+                DiffMode::Split => &diff.split_hunk_indices,
+                DiffMode::Unified => &diff.unified_hunk_indices,
+            };
+            indices.get(self.active_hunk_cursor).map(|&start| {
+                let next_start = indices
+                    .get(self.active_hunk_cursor + 1)
+                    .copied()
+                    .unwrap_or(total_rows);
+                let end = next_start.saturating_sub(1).max(start);
+                (start, end)
+            })
+        } else {
+            None
+        };
         let diff_scroll_paint = self.diff_scroll.clone();
         let bounds_cell = self.minimap_bounds.clone();
 
@@ -1140,6 +1161,20 @@ impl BatchDiffWorkspace {
                                 color,
                             ));
                         }
+
+                        // Highlight the currently focused hunk range along the left edge of the minimap.
+                        if let Some((start_row, end_row)) = active_hunk_range {
+                            let (rel_y, h) = geom.run_rect(start_row, end_row);
+                            if h > 0.0 {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(ox), px(oy + rel_y)),
+                                        size(px(2.5), px(h.max(4.0))),
+                                    ),
+                                    Palette::accent_text(),
+                                ));
+                            }
+                        }
                     },
                 )
                 .size_full(),
@@ -1154,13 +1189,14 @@ fn render_split_row(
     row_height: f32,
     selected_line: Option<usize>,
     horiz_offset: f32,
+    hunk_info: Option<(usize, usize, bool)>,
     cx: &mut Context<BatchDiffWorkspace>,
 ) -> gpui::AnyElement {
     match row {
         SplitRow::HunkHeader {
             header,
             expandable_lines,
-        } => render_hunk_header(ix, header, *expandable_lines, row_height, cx),
+        } => render_hunk_header(ix, header, *expandable_lines, row_height, hunk_info, cx),
         SplitRow::Notice(msg) => div()
             .w_full()
             .h(px(row_height + 6.0))
@@ -1302,13 +1338,14 @@ fn render_unified_row(
     row_height: f32,
     selected_line: Option<usize>,
     horiz_offset: f32,
+    hunk_info: Option<(usize, usize, bool)>,
     cx: &mut Context<BatchDiffWorkspace>,
 ) -> gpui::AnyElement {
     match row {
         UnifiedRow::HunkHeader {
             header,
             expandable_lines,
-        } => render_hunk_header(ix, header, *expandable_lines, row_height, cx),
+        } => render_hunk_header(ix, header, *expandable_lines, row_height, hunk_info, cx),
         UnifiedRow::Notice(msg) => div()
             .w_full()
             .h(px(row_height + 6.0))
@@ -1441,6 +1478,7 @@ fn render_hunk_header(
     header: &str,
     expandable_lines: Option<usize>,
     row_height: f32,
+    hunk_info: Option<(usize, usize, bool)>,
     cx: &mut Context<BatchDiffWorkspace>,
 ) -> gpui::AnyElement {
     let expand_label = match expandable_lines {
@@ -1453,45 +1491,113 @@ fn render_hunk_header(
         }
         _ => t("↕ More context").to_string(),
     };
+    let is_active = hunk_info.map(|(_, _, active)| active).unwrap_or(false);
+    let active_badge = hunk_info.and_then(|(idx, total, active)| {
+        active.then(|| format!("#{}/{total}", idx + 1))
+    });
+    let click_hunk_idx = hunk_info.map(|(idx, _, _)| idx);
 
     div()
         .id(SharedString::from(format!("hunk-hdr-{ix}")))
         .h(px(row_height))
         .w_full()
-        .bg(Palette::hunk_bg())
+        .bg(if is_active {
+            Palette::accent_soft_bg()
+        } else {
+            Palette::hunk_bg()
+        })
         .border_y_1()
-        .border_color(Palette::hunk_border())
-        .px(px(10.0))
+        .border_color(if is_active {
+            Palette::accent_soft_border()
+        } else {
+            Palette::hunk_border()
+        })
         .flex()
         .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .font_family("Menlo")
-        .text_size(px(10.5))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(hunk_idx) = click_hunk_idx {
+                this.focus_hunk(hunk_idx, cx);
+            }
+        }))
+        .child(
+            div()
+                .w(px(3.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(if is_active {
+                    Palette::accent_text()
+                } else {
+                    gpui::transparent_black()
+                }),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(Palette::hunk_text())
-                .child(header.to_string()),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("hunk-expand-{ix}")))
-                .px(px(6.0))
-                .rounded(px(3.5))
-                .cursor_pointer()
-                .text_size(px(10.0))
-                .text_color(Palette::text_muted())
-                .hover(|s| {
-                    s.bg(Palette::control_hover())
-                        .text_color(Palette::text_primary())
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.expand_context(cx);
-                }))
-                .child(expand_label),
+                .h_full()
+                .pl(px(7.0))
+                .pr(px(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .font_family("Menlo")
+                .text_size(px(10.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .children(active_badge.map(|badge| {
+                            div()
+                                .px(px(5.0))
+                                .py(px(0.5))
+                                .rounded(px(3.5))
+                                .bg(Palette::accent_soft_bg())
+                                .border_1()
+                                .border_color(Palette::accent_soft_border())
+                                .flex_shrink_0()
+                                .text_size(px(9.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(Palette::accent_text())
+                                .child(badge)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when(is_active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                                .text_color(if is_active {
+                                    Palette::accent_text()
+                                } else {
+                                    Palette::hunk_text()
+                                })
+                                .child(header.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("hunk-expand-{ix}")))
+                        .px(px(6.0))
+                        .rounded(px(3.5))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .text_size(px(10.0))
+                        .text_color(Palette::text_muted())
+                        .hover(|s| {
+                            s.bg(Palette::control_hover())
+                                .text_color(Palette::text_primary())
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.expand_context(cx);
+                        }))
+                        .child(expand_label),
+                ),
         )
         .into_any_element()
 }

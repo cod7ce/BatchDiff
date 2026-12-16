@@ -105,7 +105,6 @@ pub struct ThemePalette {
     pub remote_behind_border: Hsla,
     pub remote_behind_text: Hsla,
     pub remote_diverged_bg: Hsla,
-    pub remote_diverged_border: Hsla,
     pub remote_local_bg: Hsla,
     pub remote_local_border: Hsla,
     pub remote_local_text: Hsla,
@@ -364,7 +363,6 @@ impl ThemePalette {
                 remote_behind_border: rgba(0xf59e0b61).into(),
                 remote_behind_text: rgba(0xfbbf24ff).into(),
                 remote_diverged_bg: rgba(0xfb923c26).into(),
-                remote_diverged_border: rgba(0xfb923c61).into(),
                 remote_local_bg: rgba(0xa78bfa1f).into(),
                 remote_local_border: rgba(0xa78bfa52).into(),
                 remote_local_text: rgba(0xc4b5fdff).into(),
@@ -473,7 +471,6 @@ impl ThemePalette {
                 remote_behind_border: rgba(0xd977065c).into(),
                 remote_behind_text: rgba(0xb45309ff).into(),
                 remote_diverged_bg: rgba(0xea580c1c).into(),
-                remote_diverged_border: rgba(0xea580c59).into(),
                 remote_local_bg: rgba(0x7c3aed1a).into(),
                 remote_local_border: rgba(0x7c3aed47).into(),
                 remote_local_text: rgba(0x7c3aedff).into(),
@@ -584,7 +581,6 @@ impl Palette {
     pub fn remote_behind_border() -> Hsla { Self::current().remote_behind_border }
     pub fn remote_behind_text() -> Hsla { Self::current().remote_behind_text }
     pub fn remote_diverged_bg() -> Hsla { Self::current().remote_diverged_bg }
-    pub fn remote_diverged_border() -> Hsla { Self::current().remote_diverged_border }
     pub fn remote_local_bg() -> Hsla { Self::current().remote_local_bg }
     pub fn remote_local_border() -> Hsla { Self::current().remote_local_border }
     pub fn remote_local_text() -> Hsla { Self::current().remote_local_text }

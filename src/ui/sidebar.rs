@@ -75,12 +75,10 @@ fn render_remote_badge(
         return Some(
             div()
                 .id(SharedString::from(format!("repo-ab-{ix}")))
-                .px(px(5.0))
+                .px(px(4.5))
                 .py(px(0.5))
                 .rounded(px(4.0))
                 .bg(Palette::remote_diverged_bg())
-                .border_1()
-                .border_color(Palette::remote_diverged_border())
                 .cursor_pointer()
                 .flex_shrink_0()
                 .flex()
@@ -127,12 +125,10 @@ fn render_remote_badge(
         return Some(
             div()
                 .id(SharedString::from(format!("repo-ab-{ix}")))
-                .px(px(5.0))
+                .px(px(4.5))
                 .py(px(0.5))
                 .rounded(px(4.0))
                 .bg(Palette::remote_ahead_bg())
-                .border_1()
-                .border_color(Palette::remote_ahead_border())
                 .cursor_pointer()
                 .flex_shrink_0()
                 .font_family("Menlo")
@@ -161,12 +157,10 @@ fn render_remote_badge(
         return Some(
             div()
                 .id(SharedString::from(format!("repo-ab-{ix}")))
-                .px(px(5.0))
+                .px(px(4.5))
                 .py(px(0.5))
                 .rounded(px(4.0))
                 .bg(Palette::remote_behind_bg())
-                .border_1()
-                .border_color(Palette::remote_behind_border())
                 .flex_shrink_0()
                 .font_family("Menlo")
                 .text_size(px(9.5))
@@ -187,12 +181,10 @@ fn render_remote_badge(
         return Some(
             div()
                 .id(SharedString::from(format!("repo-ab-{ix}")))
-                .px(px(5.0))
+                .px(px(4.5))
                 .py(px(0.5))
                 .rounded(px(4.0))
                 .bg(Palette::remote_local_bg())
-                .border_1()
-                .border_color(Palette::remote_local_border())
                 .flex_shrink_0()
                 .text_size(px(9.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -669,8 +661,6 @@ impl BatchDiffWorkspace {
                                                     branch,
                                                     remote,
                                                     file_count,
-                                                    has_unstaged,
-                                                    has_staged,
                                                     collapsed,
                                                     is_clean,
                                                     has_error,
@@ -678,8 +668,6 @@ impl BatchDiffWorkspace {
                                                     let rn = repo_name.clone();
                                                     let rn_ctx = repo_name.clone();
                                                     let rp_ctx = repo_path.clone();
-                                                    let rn_stage = repo_name.clone();
-                                                    let rp_stage = repo_path.clone();
                                                     let is_repo_fetching =
                                                         this.fetching_repos.contains(repo_path);
                                                     let remote_badge = if is_repo_fetching {
@@ -689,35 +677,16 @@ impl BatchDiffWorkspace {
                                                             ix, repo_name, branch, remote, cx,
                                                         )
                                                     };
-                                                    let row_group = SharedString::from(format!(
-                                                        "repo-row-{ix}"
-                                                    ));
-                                                    let repo_stage_action: Option<bool> =
-                                                        match scope {
-                                                            DiffScope::Unstaged
-                                                                if *has_unstaged =>
-                                                            {
-                                                                Some(true)
-                                                            }
-                                                            DiffScope::Staged if *has_staged => {
-                                                                Some(false)
-                                                            }
-                                                            DiffScope::All if *has_unstaged => {
-                                                                Some(true)
-                                                            }
-                                                            DiffScope::All if *has_staged => {
-                                                                Some(false)
-                                                            }
-                                                            _ => None,
-                                                        };
-                                                    let show_branch = !branch.is_empty()
-                                                        && branch.to_lowercase() != batch_id;
+                                                    let repo_tip = if !branch.is_empty() {
+                                                        format!("{repo_name} · ⎇ {branch}")
+                                                    } else {
+                                                        repo_name.clone()
+                                                    };
 
                                                     div()
                                                         .id(SharedString::from(format!(
                                                             "repo-hdr-{ix}"
                                                         )))
-                                                        .group(row_group.clone())
                                                         .w_full()
                                                         .h(px(TREE_ROW_HEIGHT))
                                                         .pl(px(6.0))
@@ -728,9 +697,14 @@ impl BatchDiffWorkspace {
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(4.0))
+                                                        .tooltip(move |window, cx| {
+                                                            Tooltip::new(repo_tip.clone())
+                                                                .build(window, cx)
+                                                        })
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.repo_context_menu = None;
+                                                                this.file_context_menu = None;
                                                                 this.toggle_repo_collapse(&rn, cx);
                                                             },
                                                         ))
@@ -742,6 +716,8 @@ impl BatchDiffWorkspace {
                                                                               cx| {
                                                                 cx.stop_propagation();
                                                                 this.tab_context_menu = None;
+                                                                this.file_context_menu = None;
+                                                                this.show_shortcuts_popover = false;
                                                                 this.repo_context_menu = Some((
                                                                     rn_ctx.clone(),
                                                                     rp_ctx.clone(),
@@ -783,108 +759,6 @@ impl BatchDiffWorkspace {
                                                                     .child("!"),
                                                             )
                                                         })
-                                                        .when(show_branch, |el| {
-                                                            el.child(
-                                                                div()
-                                                                    .px(px(5.0))
-                                                                    .py(px(0.5))
-                                                                    .rounded(px(4.0))
-                                                                    .bg(Palette::control_bg())
-                                                                    .font_family("Menlo")
-                                                                    .text_size(px(9.5))
-                                                                    .text_color(Palette::text_dim())
-                                                                    .flex_shrink_0()
-                                                                    .child(branch.clone()),
-                                                            )
-                                                        })
-                                                        .when_some(
-                                                            repo_stage_action,
-                                                            |el, is_stage| {
-                                                                let tip = if is_stage {
-                                                                    t("Stage all in repo")
-                                                                } else {
-                                                                    t("Unstage all in repo")
-                                                                };
-                                                                el.child(
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "repo-stage-{ix}"
-                                                                            ),
-                                                                        ))
-                                                                        .w(px(18.0))
-                                                                        .h(px(18.0))
-                                                                        .rounded(px(4.0))
-                                                                        .flex_shrink_0()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .opacity(0.0)
-                                                                        .group_hover(
-                                                                            row_group.clone(),
-                                                                            |s| s.opacity(1.0),
-                                                                        )
-                                                                        .font_family("Menlo")
-                                                                        .text_size(px(11.5))
-                                                                        .font_weight(
-                                                                            gpui::FontWeight::BOLD,
-                                                                        )
-                                                                        .text_color(if is_stage {
-                                                                            Palette::add_text()
-                                                                        } else {
-                                                                            Palette::text_muted()
-                                                                        })
-                                                                        .hover(|s| {
-                                                                            s.bg(if is_stage {
-                                                                                Palette::add_row_bg(
-                                                                                )
-                                                                            } else {
-                                                                                Palette::control_hover()
-                                                                            })
-                                                                        })
-                                                                        .tooltip(
-                                                                            move |window, cx| {
-                                                                                Tooltip::new(tip)
-                                                                                    .build(
-                                                                                        window, cx,
-                                                                                    )
-                                                                            },
-                                                                        )
-                                                                        .on_mouse_down(
-                                                                            MouseButton::Left,
-                                                                            |_, _, cx| {
-                                                                                cx.stop_propagation(
-                                                                                );
-                                                                            },
-                                                                        )
-                                                                        .on_click(cx.listener(
-                                                                            move |this,
-                                                                                  _,
-                                                                                  _,
-                                                                                  cx| {
-                                                                                if is_stage {
-                                                                                    this.stage_repo_all(
-                                                                                        rn_stage.clone(),
-                                                                                        rp_stage.clone(),
-                                                                                        cx,
-                                                                                    );
-                                                                                } else {
-                                                                                    this.unstage_repo_all(
-                                                                                        rn_stage.clone(),
-                                                                                        rp_stage.clone(),
-                                                                                        cx,
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        ))
-                                                                        .child(if is_stage {
-                                                                            "+"
-                                                                        } else {
-                                                                            "−"
-                                                                        }),
-                                                                )
-                                                            },
-                                                        )
                                                         .when(is_repo_fetching, |el| {
                                                             el.child(
                                                                 div()
@@ -892,8 +766,6 @@ impl BatchDiffWorkspace {
                                                                     .py(px(0.5))
                                                                     .rounded(px(4.0))
                                                                     .bg(Palette::control_bg())
-                                                                    .border_1()
-                                                                    .border_color(Palette::border())
                                                                     .text_size(px(9.5))
                                                                     .text_color(
                                                                         Palette::accent_text(),
@@ -907,6 +779,10 @@ impl BatchDiffWorkspace {
                                                         })
                                                         .child(
                                                             div()
+                                                                .w(px(14.0))
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .justify_end()
                                                                 .font_family("Menlo")
                                                                 .text_size(px(10.5))
                                                                 .text_color(if *file_count > 0 {
@@ -917,7 +793,6 @@ impl BatchDiffWorkspace {
                                                                 .when(*file_count == 0, |el| {
                                                                     el.opacity(0.55)
                                                                 })
-                                                                .flex_shrink_0()
                                                                 .child(file_count.to_string()),
                                                         )
                                                         .into_any_element()
@@ -1003,10 +878,13 @@ impl BatchDiffWorkspace {
                                                         )
                                                         .child(
                                                             div()
+                                                                .w(px(14.0))
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .justify_end()
                                                                 .font_family("Menlo")
                                                                 .text_size(px(10.0))
                                                                 .text_color(Palette::text_dim())
-                                                                .flex_shrink_0()
                                                                 .child(file_count.to_string()),
                                                         )
                                                         .into_any_element()
@@ -1086,11 +964,20 @@ impl BatchDiffWorkspace {
                                                         )
                                                         .child(
                                                             div()
-                                                                .w(px(6.0))
-                                                                .h(px(6.0))
-                                                                .rounded_full()
+                                                                .w(px(14.0))
                                                                 .flex_shrink_0()
-                                                                .bg(dir_dot_color(*dot_status)),
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_end()
+                                                                .child(
+                                                                    div()
+                                                                        .w(px(6.0))
+                                                                        .h(px(6.0))
+                                                                        .rounded_full()
+                                                                        .bg(dir_dot_color(
+                                                                            *dot_status,
+                                                                        )),
+                                                                ),
                                                         )
                                                         .into_any_element()
                                                 }
@@ -1109,39 +996,12 @@ impl BatchDiffWorkspace {
                                                                     && s_dir == &file.dir
                                                             },
                                                         );
-                                                    let row_group = SharedString::from(format!(
-                                                        "file-row-grp-{ix}"
-                                                    ));
                                                     let key_click = file.key.clone();
                                                     let commit_click = file.commit_hash.clone();
                                                     let key_rev = file.key.clone();
-                                                    let file_for_stage = file.clone();
-                                                    let (add_cnt, del_cnt) =
-                                                        file.stats_for_scope(scope);
+                                                    let file_for_ctx = file.clone();
                                                     let display_status =
                                                         file.status_for_scope(scope);
-                                                    let file_stage_action: Option<bool> =
-                                                        match scope {
-                                                            DiffScope::Unstaged
-                                                                if file.can_stage() =>
-                                                            {
-                                                                Some(true)
-                                                            }
-                                                            DiffScope::Staged
-                                                                if file.can_unstage() =>
-                                                            {
-                                                                Some(false)
-                                                            }
-                                                            DiffScope::All if file.can_stage() => {
-                                                                Some(true)
-                                                            }
-                                                            DiffScope::All
-                                                                if file.can_unstage() =>
-                                                            {
-                                                                Some(false)
-                                                            }
-                                                            _ => None,
-                                                        };
                                                     let indent = TREE_BASE_INDENT
                                                         + (*depth as f32) * TREE_INDENT_STEP
                                                         + 4.0;
@@ -1157,7 +1017,6 @@ impl BatchDiffWorkspace {
                                                         .id(SharedString::from(format!(
                                                             "file-row-{ix}"
                                                         )))
-                                                        .group(row_group.clone())
                                                         .relative()
                                                         .w_full()
                                                         .h(px(TREE_ROW_HEIGHT))
@@ -1182,6 +1041,8 @@ impl BatchDiffWorkspace {
                                                         .gap(px(7.0))
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
+                                                                this.file_context_menu = None;
+                                                                this.repo_context_menu = None;
                                                                 this.select_file_with_commit(
                                                                     key_click.clone(),
                                                                     commit_click.clone(),
@@ -1190,6 +1051,23 @@ impl BatchDiffWorkspace {
                                                                 );
                                                             },
                                                         ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Right,
+                                                            cx.listener(move |this,
+                                                                              ev: &MouseDownEvent,
+                                                                              _,
+                                                                              cx| {
+                                                                cx.stop_propagation();
+                                                                this.tab_context_menu = None;
+                                                                this.repo_context_menu = None;
+                                                                this.show_shortcuts_popover = false;
+                                                                this.file_context_menu = Some((
+                                                                    file_for_ctx.clone(),
+                                                                    ev.position,
+                                                                ));
+                                                                cx.notify();
+                                                            }),
+                                                        )
                                                         .children(render_indent_guides(
                                                             *depth,
                                                             active_guide,
@@ -1286,148 +1164,10 @@ impl BatchDiffWorkspace {
                                                                     file.file_name.clone()
                                                                 }),
                                                         )
-                                                        // Hover / Selected-only diff stats + quick Stage/Unstage
+                                                        // Rightmost unified status column (A / M / D / R / ?)
                                                         .child(
                                                             div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(4.0))
-                                                                .flex_shrink_0()
-                                                                .opacity(if is_sel {
-                                                                    0.92
-                                                                } else {
-                                                                    0.0
-                                                                })
-                                                                .group_hover(
-                                                                    row_group.clone(),
-                                                                    |s| s.opacity(0.95),
-                                                                )
-                                                                .when(add_cnt > 0, |el| {
-                                                                    el.child(
-                                                                        div()
-                                                                            .font_family("Menlo")
-                                                                            .text_size(px(9.5))
-                                                                            .text_color(
-                                                                                Palette::tree_add(),
-                                                                            )
-                                                                            .child(format!(
-                                                                                "+{add_cnt}"
-                                                                            )),
-                                                                    )
-                                                                })
-                                                                .when(del_cnt > 0, |el| {
-                                                                    el.child(
-                                                                        div()
-                                                                            .font_family("Menlo")
-                                                                            .text_size(px(9.5))
-                                                                            .text_color(
-                                                                                Palette::tree_del(),
-                                                                            )
-                                                                            .child(format!(
-                                                                                "-{del_cnt}"
-                                                                            )),
-                                                                    )
-                                                                })
-                                                                .when_some(
-                                                                    file_stage_action,
-                                                                    |el, is_stage| {
-                                                                        let tip = if is_stage {
-                                                                            t("Stage file")
-                                                                        } else {
-                                                                            t("Unstage file")
-                                                                        };
-                                                                        el.child(
-                                                                            div()
-                                                                                .id(
-                                                                                    SharedString::from(
-                                                                                        format!(
-                                                                                            "file-stage-{ix}"
-                                                                                        ),
-                                                                                    ),
-                                                                                )
-                                                                                .w(px(16.0))
-                                                                                .h(px(16.0))
-                                                                                .rounded(px(4.0))
-                                                                                .flex_shrink_0()
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .font_family(
-                                                                                    "Menlo",
-                                                                                )
-                                                                                .text_size(px(11.0))
-                                                                                .font_weight(
-                                                                                    gpui::FontWeight::BOLD,
-                                                                                )
-                                                                                .text_color(
-                                                                                    if is_stage {
-                                                                                        Palette::tree_add()
-                                                                                    } else {
-                                                                                        Palette::text_muted()
-                                                                                    },
-                                                                                )
-                                                                                .hover(|s| {
-                                                                                    s.bg(
-                                                                                        if is_stage {
-                                                                                            Palette::add_row_bg()
-                                                                                        } else {
-                                                                                            Palette::control_hover()
-                                                                                        },
-                                                                                    )
-                                                                                })
-                                                                                .tooltip(
-                                                                                    move |window,
-                                                                                          cx| {
-                                                                                        Tooltip::new(
-                                                                                            tip,
-                                                                                        )
-                                                                                        .build(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        )
-                                                                                    },
-                                                                                )
-                                                                                .on_mouse_down(
-                                                                                    MouseButton::Left,
-                                                                                    |_, _, cx| {
-                                                                                        cx.stop_propagation();
-                                                                                    },
-                                                                                )
-                                                                                .on_click(
-                                                                                    cx.listener(
-                                                                                        move |this,
-                                                                                              _,
-                                                                                              _,
-                                                                                              cx| {
-                                                                                            if is_stage {
-                                                                                                this.stage_file_item(
-                                                                                                    file_for_stage.clone(),
-                                                                                                    cx,
-                                                                                                );
-                                                                                            } else {
-                                                                                                this.unstage_file_item(
-                                                                                                    file_for_stage.clone(),
-                                                                                                    cx,
-                                                                                                );
-                                                                                            }
-                                                                                        },
-                                                                                    ),
-                                                                                )
-                                                                                .child(
-                                                                                    if is_stage {
-                                                                                        "+"
-                                                                                    } else {
-                                                                                        "−"
-                                                                                    },
-                                                                                ),
-                                                                        )
-                                                                    },
-                                                                ),
-                                                        )
-                                                        // Rightmost status letter (A / M / D / R / ?)
-                                                        .child(
-                                                            div()
-                                                                .w(px(12.0))
+                                                                .w(px(14.0))
                                                                 .flex_shrink_0()
                                                                 .flex()
                                                                 .justify_end()
