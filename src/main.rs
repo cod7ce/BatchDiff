@@ -1,3 +1,5 @@
+mod cli_install;
+mod control;
 mod git;
 mod locale;
 mod model;
@@ -25,7 +27,7 @@ use gpui_component_assets::Assets as ComponentAssets;
 use ui::app_view::BatchDiffWorkspace;
 use ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CloseWindow, CopyAiReview, ExpandContext,
-    FocusFilter, FontSizeDown, FontSizeReset, FontSizeUp, NextFile, NextHunk, NextTab,
+    FocusFilter, FontSizeDown, FontSizeReset, FontSizeUp, InstallCli, NextFile, NextHunk, NextTab,
     OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevTab, Quit,
     RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, StageSelectedFile, ToggleNotesPanel,
     ToggleReviewed, ToggleSidebar, ToggleSplitMode, UnstageSelectedFile,
@@ -255,6 +257,7 @@ pub fn apply_app_menus(lang: locale::Language, cx: &mut App) {
             items: vec![
                 MenuItem::action(m("Settings…"), OpenPreferences),
                 MenuItem::action(m("Check for Updates…"), CheckForUpdates),
+                MenuItem::action(m("Install batchdiff CLI…"), InstallCli),
                 MenuItem::separator(),
                 MenuItem::action(m("Quit BatchDiff · ONES"), Quit),
             ],
@@ -352,6 +355,7 @@ fn workspace_key_bindings() -> Vec<KeyBinding> {
 
 fn bind_shortcuts(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &InstallCli, cx| cx.defer(cli_install::from_menu));
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(win) = cx.active_window() {
             let _ = win.update(cx, |_, window, _| window.remove_window());
@@ -366,6 +370,27 @@ fn bind_shortcuts(cx: &mut App) {
 }
 
 fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((first, rest)) = raw_args.split_first() {
+        let cli_slice: Option<&[String]> = if first == "--control-cli" {
+            Some(rest)
+        } else if matches!(
+            first.as_str(),
+            "group" | "tab" | "open" | "refresh" | "ping" | "help" | "--help" | "-h"
+        ) {
+            Some(&raw_args)
+        } else {
+            None
+        };
+        if let Some(cli_args) = cli_slice {
+            if let Err(err) = control::run_cli(cli_args) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
     let (dump_mode, cli_hint, cli_paths) = parse_cli_args();
     if dump_mode {
         run_dump_mode(cli_hint.as_deref(), &cli_paths);

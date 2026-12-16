@@ -31,6 +31,8 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Resources"
 echo "==> Packaging ${APP_DISPLAY_NAME}.app with Sparkle 2.10.0..."
 cp "$ROOT/target/release/batchdiff" "$CONTENTS/MacOS/$EXECUTABLE"
 chmod 755 "$CONTENTS/MacOS/$EXECUTABLE"
+cp "$ROOT/scripts/batchdiff" "$CONTENTS/Resources/batchdiff"
+chmod 755 "$CONTENTS/Resources/batchdiff"
 cp "$ROOT/scripts/Info.plist" "$CONTENTS/Info.plist"
 
 if [[ -f "$ROOT/assets/AppIcon.icns" ]]; then

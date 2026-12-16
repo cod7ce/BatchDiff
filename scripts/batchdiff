@@ -1,0 +1,5 @@
+#!/bin/zsh -f
+launcher=${0:A}
+bundle=${launcher:h:h:h}
+executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist") || exit 1
+exec "$bundle/Contents/MacOS/$executable" --control-cli "$@"

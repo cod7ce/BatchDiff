@@ -185,6 +185,8 @@ pub struct BatchDiffWorkspace {
     pub _dir_scan_task: Option<Task<()>>,
     pub _diff_task: Option<Task<()>>,
     pub _watch_task: Option<Task<()>>,
+    pub _control_endpoint: Option<crate::control::Endpoint>,
+    pub _control_task: Option<Task<()>>,
 }
 
 impl Focusable for BatchDiffWorkspace {
@@ -460,10 +462,13 @@ impl BatchDiffWorkspace {
             _dir_scan_task: None,
             _diff_task: None,
             _watch_task: None,
+            _control_endpoint: crate::control::Endpoint::start(),
+            _control_task: None,
         };
 
         ws.start_initial_scan(cx);
         ws.start_watcher_poll_loop(cx);
+        ws.start_control_poll_loop(cx);
         ws
     }
 

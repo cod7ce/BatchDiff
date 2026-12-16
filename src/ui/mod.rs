@@ -1,4 +1,5 @@
 pub mod app_view;
+pub mod control_handler;
 pub mod diff_view;
 pub mod file_icons;
 pub mod launcher;
@@ -15,6 +16,7 @@ actions!(
         CloseWindow,
         OpenPreferences,
         CheckForUpdates,
+        InstallCli,
         OpenTabLauncher,
         CloseActiveTab,
         NextTab,
