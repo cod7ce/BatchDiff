@@ -31,7 +31,7 @@ use crate::model::{
     ScannedRepoCandidate, TabSpec, WorktreeBatch,
 };
 use crate::state::AppStateStore;
-use crate::syntax::build_rendered_diff;
+use crate::syntax::{WrappedDiffView, build_rendered_diff};
 use crate::theme::{Palette, ThemePalette};
 use crate::ui::{
     CheckForUpdates, CloseActiveTab, CloseOverlay, CopyAiReview, ExpandContext, FocusFilter,
@@ -39,8 +39,9 @@ use crate::ui::{
     OpenInEditor, OpenPreferences, OpenTabLauncher, PrevFile, PrevHunk, PrevScope, PrevTab,
     RefreshBatch, ScrollHorizReset,
     ScrollLeft, ScrollRight, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
-    SelectTab6, SelectTab7, SelectTab8, SelectTab9, StageSelectedFile, ToggleNotesPanel,
-    ToggleReviewed, ToggleShortcuts, ToggleSidebar, ToggleSplitMode, UnstageSelectedFile,
+    SelectTab6, SelectTab7, SelectTab8, SelectTab9, StageSelectedFile, ToggleIgnoreWhitespace,
+    ToggleNotesPanel, ToggleReviewed, ToggleShortcuts, ToggleShowWhitespace, ToggleSidebar,
+    ToggleSoftWrap, ToggleSplitMode, UnstageSelectedFile,
 };
 use crate::updates::Updater;
 use crate::watcher::BatchWatcher;
@@ -114,6 +115,9 @@ pub struct BatchDiffWorkspace {
     pub diff_scope: DiffScope,
     pub committed_view_mode: CommittedViewMode,
     pub diff_mode: DiffMode,
+    pub soft_wrap: bool,
+    pub show_whitespace: bool,
+    pub ignore_whitespace: bool,
     pub dirty_only: bool,
     pub unreviewed_only: bool,
     pub sidebar_collapsed: bool,
@@ -133,6 +137,7 @@ pub struct BatchDiffWorkspace {
     pub repo_context_menu: Option<(String, PathBuf, Point<Pixels>)>,
     pub file_context_menu: Option<(ChangedFile, Point<Pixels>)>,
     pub show_shortcuts_popover: bool,
+    pub show_view_options_popover: bool,
     pub show_preferences: bool,
     pub preferences_tab: PreferencesTab,
     pub theme_mode: ThemeMode,
@@ -157,9 +162,11 @@ pub struct BatchDiffWorkspace {
 
     // Active file diff & cache
     pub current_diff: Option<Arc<RenderedFileDiff>>,
+    pub wrapped_cache: Option<((usize, DiffMode, usize), Arc<WrappedDiffView>)>,
     pub diff_loading: bool,
     pub context_lines: usize,
-    pub diff_cache: HashMap<(FileKey, DiffScope, Option<String>, usize), Arc<RenderedFileDiff>>,
+    pub diff_cache:
+        HashMap<(FileKey, DiffScope, Option<String>, usize, bool, bool), Arc<RenderedFileDiff>>,
     pub active_hunk_cursor: usize,
     pub hunk_focus_active: bool,
     pub selected_line_no: Option<usize>,
@@ -398,6 +405,9 @@ impl BatchDiffWorkspace {
             diff_scope: store.diff_scope,
             committed_view_mode: store.committed_view_mode,
             diff_mode: store.diff_mode,
+            soft_wrap: store.soft_wrap,
+            show_whitespace: store.show_whitespace,
+            ignore_whitespace: store.ignore_whitespace,
             dirty_only: store.dirty_only,
             unreviewed_only: false,
             sidebar_collapsed: false,
@@ -415,6 +425,7 @@ impl BatchDiffWorkspace {
             repo_context_menu: None,
             file_context_menu: None,
             show_shortcuts_popover: false,
+            show_view_options_popover: false,
             show_preferences: false,
             preferences_tab: PreferencesTab::Appearance,
             theme_mode: initial_theme_mode,
@@ -435,6 +446,7 @@ impl BatchDiffWorkspace {
             selected_key: None,
             selected_commit_hash: None,
             current_diff: None,
+            wrapped_cache: None,
             diff_loading: false,
             context_lines: 3,
             diff_cache: HashMap::new(),
@@ -1065,7 +1077,7 @@ impl BatchDiffWorkspace {
                     }
                 }
                 this.diff_cache
-                    .retain(|(k, _, _, _), _| k.repo_name != repo_name);
+                    .retain(|(k, ..), _| k.repo_name != repo_name);
                 let prev_key = this.selected_key.clone();
                 this.rebuild_sidebar_rows(cx);
 
@@ -1338,11 +1350,21 @@ impl BatchDiffWorkspace {
 
         let scope = self.diff_scope;
         let ctx_lines = self.context_lines;
+        let show_ws = self.show_whitespace;
+        let ignore_ws = self.ignore_whitespace;
         let commit_hash = file.commit_hash.clone();
-        let cache_key = (file.key.clone(), scope, commit_hash.clone(), ctx_lines);
+        let cache_key = (
+            file.key.clone(),
+            scope,
+            commit_hash.clone(),
+            ctx_lines,
+            show_ws,
+            ignore_ws,
+        );
 
         if let Some(cached) = self.diff_cache.get(&cache_key).cloned() {
             self.current_diff = Some(cached);
+            self.wrapped_cache = None;
             self.diff_loading = false;
             self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
@@ -1357,8 +1379,10 @@ impl BatchDiffWorkspace {
             let rendered = cx
                 .background_executor()
                 .spawn(async move {
-                    let raw = load_file_diff(&file, scope, ctx_lines);
-                    Arc::new(build_rendered_diff(file.key, scope, ctx_lines, raw, is_dark))
+                    let raw = load_file_diff(&file, scope, ctx_lines, ignore_ws);
+                    Arc::new(build_rendered_diff(
+                        file.key, scope, ctx_lines, raw, is_dark, show_ws,
+                    ))
                 })
                 .await;
 
@@ -1368,6 +1392,8 @@ impl BatchDiffWorkspace {
                     rendered.scope,
                     commit_hash.clone(),
                     rendered.context_lines,
+                    show_ws,
+                    ignore_ws,
                 );
                 this.diff_cache.insert(key, rendered.clone());
 
@@ -1375,8 +1401,11 @@ impl BatchDiffWorkspace {
                     && this.selected_commit_hash == commit_hash
                     && this.diff_scope == rendered.scope
                     && this.context_lines == rendered.context_lines
+                    && this.show_whitespace == show_ws
+                    && this.ignore_whitespace == ignore_ws
                 {
                     this.current_diff = Some(rendered);
+                    this.wrapped_cache = None;
                     this.diff_loading = false;
                     this.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
@@ -1400,36 +1429,64 @@ impl BatchDiffWorkspace {
         self.select_file_with_commit(target.key, target.commit_hash, true, cx);
     }
 
+    pub fn active_diff_row_count(&self) -> usize {
+        if self.soft_wrap
+            && let Some(diff) = self.current_diff.as_ref()
+            && let Some(((ptr, mode, _), wrapped)) = self.wrapped_cache.as_ref()
+            && *ptr == Arc::as_ptr(diff) as usize
+            && *mode == self.diff_mode
+        {
+            return match self.diff_mode {
+                DiffMode::Split => wrapped.split_rows.len(),
+                DiffMode::Unified => wrapped.unified_rows.len(),
+            };
+        }
+        self.current_diff
+            .as_ref()
+            .map(|d| match self.diff_mode {
+                DiffMode::Split => d.split_rows.len(),
+                DiffMode::Unified => d.unified_rows.len(),
+            })
+            .unwrap_or(0)
+    }
+
+    fn active_hunk_indices(&self) -> Option<&[usize]> {
+        let diff = self.current_diff.as_ref()?;
+        if self.soft_wrap
+            && let Some(((ptr, mode, _), wrapped)) = self.wrapped_cache.as_ref()
+            && *ptr == Arc::as_ptr(diff) as usize
+            && *mode == self.diff_mode
+        {
+            return Some(wrapped.hunk_indices.as_slice());
+        }
+        Some(match self.diff_mode {
+            DiffMode::Split => diff.split_hunk_indices.as_slice(),
+            DiffMode::Unified => diff.unified_hunk_indices.as_slice(),
+        })
+    }
+
     pub fn step_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(diff) = &self.current_diff else {
+        let Some(indices) = self.active_hunk_indices() else {
             return;
-        };
-        let indices = match self.diff_mode {
-            DiffMode::Split => &diff.split_hunk_indices,
-            DiffMode::Unified => &diff.unified_hunk_indices,
         };
         if indices.is_empty() {
             return;
         }
         let len = indices.len() as isize;
         let next = ((self.active_hunk_cursor as isize + delta).rem_euclid(len)) as usize;
+        let row_idx = indices[next];
         self.active_hunk_cursor = next;
         self.hunk_focus_active = true;
-        let row_idx = indices[next];
         self.diff_scroll
             .scroll_to_item(row_idx, ScrollStrategy::Top);
         cx.notify();
     }
 
     pub fn focus_hunk(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
-        let Some(diff) = &self.current_diff else {
+        let Some(indices) = self.active_hunk_indices() else {
             return;
         };
-        let len = match self.diff_mode {
-            DiffMode::Split => diff.split_hunk_indices.len(),
-            DiffMode::Unified => diff.unified_hunk_indices.len(),
-        };
-        if hunk_idx >= len {
+        if hunk_idx >= indices.len() {
             return;
         }
         self.active_hunk_cursor = hunk_idx;
@@ -1706,11 +1763,41 @@ impl BatchDiffWorkspace {
         self.diff_mode = mode;
         self.store.diff_mode = mode;
         self.store.save();
+        self.wrapped_cache = None;
         self.active_hunk_cursor = 0;
         self.hunk_focus_active = false;
         self.horiz_offset = self.horiz_offset.min(self.max_horiz_offset());
         self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        self.soft_wrap = !self.soft_wrap;
+        self.store.soft_wrap = self.soft_wrap;
+        self.store.save();
+        self.wrapped_cache = None;
+        if self.soft_wrap {
+            self.horiz_offset = 0.0;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_show_whitespace(&mut self, cx: &mut Context<Self>) {
+        self.show_whitespace = !self.show_whitespace;
+        self.store.show_whitespace = self.show_whitespace;
+        self.store.save();
+        self.wrapped_cache = None;
+        self.load_selected_diff(cx);
+    }
+
+    pub fn toggle_ignore_whitespace(&mut self, cx: &mut Context<Self>) {
+        self.ignore_whitespace = !self.ignore_whitespace;
+        self.store.ignore_whitespace = self.ignore_whitespace;
+        self.store.save();
+        self.wrapped_cache = None;
+        self.active_hunk_cursor = 0;
+        self.hunk_focus_active = false;
+        self.load_selected_diff(cx);
     }
 
     pub fn toggle_repo_collapse(&mut self, repo_name: &str, cx: &mut Context<Self>) {
@@ -1860,7 +1947,7 @@ impl BatchDiffWorkspace {
 
         self.closed_repos.remove(&repo_name);
         self.diff_cache
-            .retain(|(k, _, _, _), _| k.repo_name != repo_name);
+            .retain(|(k, ..), _| k.repo_name != repo_name);
 
         let prev_key = self.selected_key.clone();
         self.rebuild_sidebar_rows(cx);
@@ -2146,6 +2233,28 @@ impl BatchDiffWorkspace {
         self.set_mode(next, cx);
     }
 
+    fn on_toggle_soft_wrap(&mut self, _: &ToggleSoftWrap, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_soft_wrap(cx);
+    }
+
+    fn on_toggle_show_whitespace(
+        &mut self,
+        _: &ToggleShowWhitespace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_show_whitespace(cx);
+    }
+
+    fn on_toggle_ignore_whitespace(
+        &mut self,
+        _: &ToggleIgnoreWhitespace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_ignore_whitespace(cx);
+    }
+
     fn on_expand_context(&mut self, _: &ExpandContext, _: &mut Window, cx: &mut Context<Self>) {
         self.expand_context(cx);
     }
@@ -2164,6 +2273,7 @@ impl BatchDiffWorkspace {
         self.tab_context_menu = None;
         self.repo_context_menu = None;
         self.file_context_menu = None;
+        self.show_view_options_popover = false;
         self.show_shortcuts_popover = !self.show_shortcuts_popover;
         cx.notify();
     }
@@ -2581,6 +2691,7 @@ impl BatchDiffWorkspace {
             || self.repo_context_menu.is_some()
             || self.file_context_menu.is_some()
             || self.show_shortcuts_popover
+            || self.show_view_options_popover
         {
             self.show_launcher = false;
             self.show_notes_panel = false;
@@ -2589,6 +2700,7 @@ impl BatchDiffWorkspace {
             self.repo_context_menu = None;
             self.file_context_menu = None;
             self.show_shortcuts_popover = false;
+            self.show_view_options_popover = false;
         }
         self.focus.focus(window);
         cx.notify();
@@ -2898,30 +3010,56 @@ impl BatchDiffWorkspace {
                             .child(format!("{rev_done}/{rev_total}")),
                     ),
             )
-            // Unified | Split compact icon toggle
-            .child(
+            // Diff View Options icon button (Sliders — opens Split/Unified, Soft Wrap, Whitespace popover)
+            .child({
+                let tip_label = t("Diff View Options");
                 div()
+                    .id("btn-view-options")
+                    .h(px(24.0))
+                    .w(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(if self.show_view_options_popover {
+                        Palette::seg_active_bg()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if self.show_view_options_popover {
+                        Palette::seg_active_border()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|s| {
+                        if self.show_view_options_popover {
+                            s
+                        } else {
+                            s.bg(Palette::control_hover())
+                        }
+                    })
+                    .cursor_pointer()
                     .flex()
                     .items_center()
-                    .bg(Palette::pill_track_bg())
-                    .border_1()
-                    .border_color(Palette::border())
-                    .rounded(px(6.0))
-                    .p(px(2.0))
-                    .gap(px(2.0))
-                    .child(self.render_mode_btn(
-                        DiffMode::Unified,
-                        "icons/diff-unified.svg",
-                        t("Unified"),
-                        cx,
-                    ))
-                    .child(self.render_mode_btn(
-                        DiffMode::Split,
-                        "icons/diff-split.svg",
-                        t("Split"),
-                        cx,
-                    )),
-            )
+                    .justify_center()
+                    .tooltip(move |window, cx| Tooltip::new(tip_label).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tab_context_menu = None;
+                        this.repo_context_menu = None;
+                        this.file_context_menu = None;
+                        this.show_shortcuts_popover = false;
+                        this.show_view_options_popover = !this.show_view_options_popover;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/sliders.svg")
+                            .size(px(13.5))
+                            .text_color(if self.show_view_options_popover {
+                                Palette::seg_active_text()
+                            } else {
+                                Palette::text_muted()
+                            }),
+                    )
+            })
             // AI Review Notes icon button (matching clean icon style, with accent dot when notes exist)
             .child(
                 div()
@@ -3000,52 +3138,365 @@ impl BatchDiffWorkspace {
             .child(right_controls)
     }
 
-    fn render_mode_btn(
-        &self,
-        mode: DiffMode,
-        icon_path: &'static str,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.diff_mode == mode;
-        let id = match mode {
-            DiffMode::Split => "mode-split",
-            DiffMode::Unified => "mode-unified",
-        };
-        div()
-            .id(id)
-            .w(px(26.0))
-            .h(px(20.0))
-            .rounded(px(4.5))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(if active {
-                Palette::seg_active_bg()
-            } else {
-                gpui::transparent_black()
-            })
-            .hover(|s| {
-                if active {
-                    s
+    fn render_view_options_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_switch = |on: bool| {
+            div()
+                .w(px(28.0))
+                .h(px(16.0))
+                .px(px(2.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .bg(if on {
+                    Palette::accent()
                 } else {
-                    s.bg(Palette::row_hover())
-                }
-            })
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_mode(mode, cx);
-            }))
-            .child(
-                svg()
-                    .path(icon_path)
-                    .size(px(13.5))
-                    .text_color(if active {
-                        Palette::seg_active_text()
+                    Palette::control_bg()
+                })
+                .border_1()
+                .border_color(if on {
+                    Palette::accent_soft_border()
+                } else {
+                    Palette::border_strong()
+                })
+                .when(on, |el| el.justify_end())
+                .when(!on, |el| el.justify_start())
+                .child(
+                    div()
+                        .w(px(11.0))
+                        .h(px(11.0))
+                        .rounded_full()
+                        .bg(if on {
+                            gpui::white()
+                        } else {
+                            Palette::text_muted()
+                        }),
+                )
+        };
+
+        let render_mode_seg = |mode: DiffMode, icon_path: &'static str, label: &'static str| {
+            let active = self.diff_mode == mode;
+            let id = match mode {
+                DiffMode::Unified => "view-opt-unified",
+                DiffMode::Split => "view-opt-split",
+            };
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(26.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .text_size(px(11.5))
+                .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                .bg(if active {
+                    Palette::seg_active_bg()
+                } else {
+                    gpui::transparent_black()
+                })
+                .border_1()
+                .border_color(if active {
+                    Palette::seg_active_border()
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if active {
+                    Palette::seg_active_text()
+                } else {
+                    Palette::text_secondary()
+                })
+                .hover(|s| {
+                    if active {
+                        s
                     } else {
-                        Palette::text_muted()
-                    }),
+                        s.bg(Palette::row_hover()).text_color(Palette::text_primary())
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_mode(mode, cx);
+                }))
+                .child(
+                    svg()
+                        .path(icon_path)
+                        .size(px(12.5))
+                        .flex_shrink_0()
+                        .text_color(if active {
+                            Palette::seg_active_text()
+                        } else {
+                            Palette::text_muted()
+                        }),
+                )
+                .child(label)
+        };
+
+        div()
+            .id("view-options-popover-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_view_options_popover = false;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.show_view_options_popover = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("view-options-popover")
+                    .absolute()
+                    .top(px(40.0))
+                    .right(px(36.0))
+                    .w(px(252.0))
+                    .p(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Layout header + S shortcut
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .pt(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_dim())
+                                    .child(t("Diff Layout")),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Menlo")
+                                    .text_size(px(10.0))
+                                    .text_color(Palette::text_dim())
+                                    .child("S"),
+                            ),
+                    )
+                    // Unified / Split segmented control
+                    .child(
+                        div()
+                            .p(px(2.0))
+                            .rounded(px(7.0))
+                            .bg(Palette::pill_track_bg())
+                            .border_1()
+                            .border_color(Palette::border())
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .child(render_mode_seg(
+                                DiffMode::Unified,
+                                "icons/diff-unified.svg",
+                                t("Unified"),
+                            ))
+                            .child(render_mode_seg(
+                                DiffMode::Split,
+                                "icons/diff-split.svg",
+                                t("Split"),
+                            )),
+                    )
+                    // Divider
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .mx(px(4.0))
+                            .my(px(2.0))
+                            .bg(Palette::border_subtle()),
+                    )
+                    // Soft Wrap toggle
+                    .child(
+                        div()
+                            .id("view-opt-soft-wrap")
+                            .px(px(7.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_soft_wrap(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        svg()
+                                            .path("icons/wrap-text.svg")
+                                            .size(px(13.0))
+                                            .flex_shrink_0()
+                                            .text_color(if self.soft_wrap {
+                                                Palette::accent_text()
+                                            } else {
+                                                Palette::text_muted()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(Palette::text_primary())
+                                                    .child(t("Soft Wrap")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(Palette::text_dim())
+                                                    .truncate()
+                                                    .child(t("Wrap long lines without horizontal scroll")),
+                                            ),
+                                    ),
+                            )
+                            .child(render_switch(self.soft_wrap)),
+                    )
+                    // Show Whitespace toggle
+                    .child(
+                        div()
+                            .id("view-opt-show-ws")
+                            .px(px(7.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_show_whitespace(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        svg()
+                                            .path("icons/whitespace.svg")
+                                            .size(px(13.0))
+                                            .flex_shrink_0()
+                                            .text_color(if self.show_whitespace {
+                                                Palette::accent_text()
+                                            } else {
+                                                Palette::text_muted()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(Palette::text_primary())
+                                                    .child(t("Show Whitespace")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(Palette::text_dim())
+                                                    .truncate()
+                                                    .child(t("Render spaces ·, tabs → & trailing spaces")),
+                                            ),
+                                    ),
+                            )
+                            .child(render_switch(self.show_whitespace)),
+                    )
+                    // Ignore Whitespace Changes toggle
+                    .child(
+                        div()
+                            .id("view-opt-ignore-ws")
+                            .px(px(7.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_ignore_whitespace(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        svg()
+                                            .path("icons/ignore-whitespace.svg")
+                                            .size(px(13.0))
+                                            .flex_shrink_0()
+                                            .text_color(if self.ignore_whitespace {
+                                                Palette::accent_text()
+                                            } else {
+                                                Palette::text_muted()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(Palette::text_primary())
+                                                    .child(t("Ignore Whitespace")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(Palette::text_dim())
+                                                    .truncate()
+                                                    .child(t("Hide indentation-only diffs (git diff -w)")),
+                                            ),
+                                    ),
+                            )
+                            .child(render_switch(self.ignore_whitespace)),
+                    ),
             )
     }
 
@@ -4667,6 +5118,9 @@ impl Render for BatchDiffWorkspace {
             .on_action(cx.listener(Self::on_stage_selected_file))
             .on_action(cx.listener(Self::on_unstage_selected_file))
             .on_action(cx.listener(Self::on_toggle_split))
+            .on_action(cx.listener(Self::on_toggle_soft_wrap))
+            .on_action(cx.listener(Self::on_toggle_show_whitespace))
+            .on_action(cx.listener(Self::on_toggle_ignore_whitespace))
             .on_action(cx.listener(Self::on_expand_context))
             .on_action(cx.listener(Self::on_toggle_notes))
             .on_action(cx.listener(Self::on_toggle_shortcuts))
@@ -4787,6 +5241,10 @@ impl Render for BatchDiffWorkspace {
             // Right-click Context Menu for Files
             .when_some(self.file_context_menu.clone(), |el, (file, pos)| {
                 el.child(self.render_file_context_menu(file, pos, window, cx))
+            })
+            // Floating Diff View Options Popover
+            .when(self.show_view_options_popover, |el| {
+                el.child(self.render_view_options_popover(cx))
             })
             // Floating Keyboard Shortcuts Popover
             .when(self.show_shortcuts_popover, |el| {

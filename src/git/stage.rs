@@ -127,7 +127,7 @@ mod tests {
         assert!(repo.files[0].is_staged);
         assert!(!repo.files[0].is_unstaged);
         assert!(repo.files[0].matches_scope(DiffScope::Staged));
-        let diff = load_file_diff(&repo.files[0], DiffScope::Staged, 3);
+        let diff = load_file_diff(&repo.files[0], DiffScope::Staged, 3, false);
         assert_eq!(diff.additions, 1);
 
         // Unborn HEAD: unstage -> back to untracked / unstaged

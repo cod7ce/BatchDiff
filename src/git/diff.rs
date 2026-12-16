@@ -8,7 +8,12 @@ const MAX_RENDER_LINES: usize = 12_000;
 const MAX_UNTRACKED_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Load the raw diff hunks for a changed file under the selected scope and context lines.
-pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize) -> RawFileDiff {
+pub fn load_file_diff(
+    file: &ChangedFile,
+    scope: DiffScope,
+    context_lines: usize,
+    ignore_whitespace: bool,
+) -> RawFileDiff {
     if file.is_untracked {
         return load_untracked_file(&file.repo_path.join(&file.key.rel_path));
     }
@@ -18,17 +23,12 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
     let old_rel = file.old_path.as_deref();
 
     let output = if let Some(sha) = file.commit_hash.as_deref() {
-        let mut args = vec![
-            "show",
-            "--format=",
-            "--patch",
-            "-M",
-            &u_arg,
-            "--no-color",
-            "--no-ext-diff",
-            sha,
-            "--",
-        ];
+        let mut args = vec!["show", "--format=", "--patch", "-M", &u_arg, "--no-color", "--no-ext-diff"];
+        if ignore_whitespace {
+            args.push("-w");
+        }
+        args.push(sha);
+        args.push("--");
         if let Some(old) = old_rel {
             args.push(old);
         }
@@ -37,51 +37,34 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
     } else {
         match scope {
             DiffScope::Unstaged => {
-                if file.is_unstaged {
-                    run_git(
-                        &file.repo_path,
-                        &["diff", &u_arg, "--no-color", "--no-ext-diff", "--", rel],
-                    )
-                } else {
-                    // Fallback if file only has staged changes
-                    run_git(
-                        &file.repo_path,
-                        &[
-                            "diff",
-                            "--cached",
-                            &u_arg,
-                            "--no-color",
-                            "--no-ext-diff",
-                            "--",
-                            rel,
-                        ],
-                    )
+                let mut args = vec!["diff"];
+                if !file.is_unstaged {
+                    args.push("--cached");
                 }
+                args.extend_from_slice(&[&u_arg, "--no-color", "--no-ext-diff"]);
+                if ignore_whitespace {
+                    args.push("-w");
+                }
+                args.extend_from_slice(&["--", rel]);
+                run_git(&file.repo_path, &args)
             }
-            DiffScope::Staged => run_git(
-                &file.repo_path,
-                &[
-                    "diff",
-                    "--cached",
-                    &u_arg,
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--",
-                    rel,
-                ],
-            ),
+            DiffScope::Staged => {
+                let mut args = vec!["diff", "--cached", &u_arg, "--no-color", "--no-ext-diff"];
+                if ignore_whitespace {
+                    args.push("-w");
+                }
+                args.extend_from_slice(&["--", rel]);
+                run_git(&file.repo_path, &args)
+            }
             DiffScope::Committed => {
                 let base = file.diff_base.as_deref().unwrap_or("HEAD~1");
                 let range = format!("{base}..HEAD");
-                let mut args = vec![
-                    "diff",
-                    "-M",
-                    &u_arg,
-                    "--no-color",
-                    "--no-ext-diff",
-                    &range,
-                    "--",
-                ];
+                let mut args = vec!["diff", "-M", &u_arg, "--no-color", "--no-ext-diff"];
+                if ignore_whitespace {
+                    args.push("-w");
+                }
+                args.push(&range);
+                args.push("--");
                 if let Some(old) = old_rel {
                     args.push(old);
                 }
@@ -90,15 +73,11 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
             }
             DiffScope::All => {
                 let base = file.diff_base.as_deref().unwrap_or("HEAD");
-                let mut args = vec![
-                    "diff",
-                    base,
-                    "-M",
-                    &u_arg,
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--",
-                ];
+                let mut args = vec!["diff", base, "-M", &u_arg, "--no-color", "--no-ext-diff"];
+                if ignore_whitespace {
+                    args.push("-w");
+                }
+                args.push("--");
                 if let Some(old) = old_rel {
                     args.push(old);
                 }
@@ -111,7 +90,7 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
     match output {
         Ok(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
-            if text.trim().is_empty() && scope == DiffScope::All {
+            if text.trim().is_empty() && scope == DiffScope::All && !ignore_whitespace {
                 // Might be an unborn HEAD (brand-new repo with no commits yet)
                 if let Ok(cached) = run_git(
                     &file.repo_path,
@@ -128,7 +107,18 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
                     return parse_unified_diff(&String::from_utf8_lossy(&cached.stdout));
                 }
             }
-            parse_unified_diff(&text)
+            let mut parsed = parse_unified_diff(&text);
+            if ignore_whitespace
+                && parsed.hunks.is_empty()
+                && !parsed.is_binary
+                && parsed.notice.is_none()
+            {
+                parsed.notice = Some(
+                    crate::locale::t("Only whitespace changes in this file (Ignore Whitespace is enabled).")
+                        .to_string(),
+                );
+            }
+            parsed
         }
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

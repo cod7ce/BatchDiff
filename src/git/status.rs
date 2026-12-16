@@ -821,7 +821,7 @@ mod tests {
             .iter()
             .find(|f| f.key.rel_path == "sync.go")
             .unwrap();
-        let c1_diff = load_file_diff(sync_in_c1, DiffScope::Committed, 3);
+        let c1_diff = load_file_diff(sync_in_c1, DiffScope::Committed, 3, false);
         assert!(!c1_diff.hunks.is_empty());
 
         // Merged Committed diff loads base..HEAD
@@ -830,11 +830,11 @@ mod tests {
             .iter()
             .find(|f| f.key.rel_path == "sync.go")
             .unwrap();
-        let merged_diff = load_file_diff(sync_merged, DiffScope::Committed, 3);
+        let merged_diff = load_file_diff(sync_merged, DiffScope::Committed, 3, false);
         assert!(!merged_diff.hunks.is_empty());
 
         // Full All scope diff loads base..WorkingTree even for committed-only files
-        let all_diff = load_file_diff(sync_merged, DiffScope::All, 3);
+        let all_diff = load_file_diff(sync_merged, DiffScope::All, 3, false);
         assert!(!all_diff.hunks.is_empty());
 
         let _ = fs::remove_dir_all(&root);

@@ -11,6 +11,7 @@ use crate::locale::{is_zh, t};
 use crate::model::{
     DiffMode, DiffScope, LineKind, MinimapMark, RenderedFileDiff, SplitCell, SplitRow, UnifiedRow,
 };
+use crate::syntax::WrappedDiffView;
 use crate::theme::Palette;
 use crate::ui::app_view::BatchDiffWorkspace;
 
@@ -50,14 +51,6 @@ impl BatchDiffWorkspace {
             .unwrap_or(false);
 
         let diff_arc = self.current_diff.clone();
-        let row_count = diff_arc
-            .as_ref()
-            .map(|d| match self.diff_mode {
-                DiffMode::Split => d.split_rows.len(),
-                DiffMode::Unified => d.unified_rows.len(),
-            })
-            .unwrap_or(0);
-
         let row_height = (self.font_size * 1.65).round().max(18.0);
         let fallback_vp_w = {
             let win_w: f32 = window.viewport_size().width.into();
@@ -69,19 +62,74 @@ impl BatchDiffWorkspace {
             let notes_w = if self.show_notes_panel { 300.0 } else { 0.0 };
             (win_w - sb_w - notes_w - 12.0).max(200.0)
         };
+
+        let wrapped_arc: Option<Arc<WrappedDiffView>> = if self.soft_wrap {
+            if let Some(diff) = diff_arc.as_ref() {
+                let measured_w = self
+                    .diff_scroll
+                    .0
+                    .borrow()
+                    .last_item_size
+                    .map(|s| f32::from(s.item.width))
+                    .filter(|&w| w > 40.0)
+                    .unwrap_or(fallback_vp_w);
+                let code_w = match self.diff_mode {
+                    DiffMode::Split => (measured_w * 0.5 - 42.0 - 16.0 - 12.0).max(80.0),
+                    DiffMode::Unified => (measured_w - 40.0 - 40.0 - 18.0 - 16.0).max(80.0),
+                };
+                let wrap_cols =
+                    ((code_w - 6.0) / (self.font_size * 0.62)).floor().max(16.0) as usize;
+                let cache_key = (Arc::as_ptr(diff) as usize, self.diff_mode, wrap_cols);
+                if let Some((k, cached)) = &self.wrapped_cache
+                    && *k == cache_key
+                {
+                    Some(cached.clone())
+                } else {
+                    let built = Arc::new(WrappedDiffView::build(diff, self.diff_mode, wrap_cols));
+                    self.wrapped_cache = Some((cache_key, built.clone()));
+                    Some(built)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let row_count = if let Some(w) = wrapped_arc.as_ref() {
+            match self.diff_mode {
+                DiffMode::Split => w.split_rows.len(),
+                DiffMode::Unified => w.unified_rows.len(),
+            }
+        } else {
+            diff_arc
+                .as_ref()
+                .map(|d| match self.diff_mode {
+                    DiffMode::Split => d.split_rows.len(),
+                    DiffMode::Unified => d.unified_rows.len(),
+                })
+                .unwrap_or(0)
+        };
+
         let horiz_geom = self.horiz_geometry_with_fallback(fallback_vp_w);
-        if self.horiz_offset > horiz_geom.max_offset {
+        if self.soft_wrap {
+            self.horiz_offset = 0.0;
+        } else if self.horiz_offset > horiz_geom.max_offset {
             self.horiz_offset = horiz_geom.max_offset;
         }
-        let show_hscroll = row_count > 0 && horiz_geom.is_scrollable();
+        let show_hscroll = !self.soft_wrap && row_count > 0 && horiz_geom.is_scrollable();
 
-        let hunk_total = diff_arc
-            .as_ref()
-            .map(|d| match self.diff_mode {
-                DiffMode::Split => d.split_hunk_indices.len(),
-                DiffMode::Unified => d.unified_hunk_indices.len(),
-            })
-            .unwrap_or(0);
+        let hunk_total = if let Some(w) = wrapped_arc.as_ref() {
+            w.hunk_indices.len()
+        } else {
+            diff_arc
+                .as_ref()
+                .map(|d| match self.diff_mode {
+                    DiffMode::Split => d.split_hunk_indices.len(),
+                    DiffMode::Unified => d.unified_hunk_indices.len(),
+                })
+                .unwrap_or(0)
+        };
 
         div()
             .flex_1()
@@ -153,6 +201,9 @@ impl BatchDiffWorkspace {
                             .h_full()
                             .on_scroll_wheel(cx.listener(
                                 move |this, ev: &ScrollWheelEvent, _, cx| {
+                                    if this.soft_wrap {
+                                        return;
+                                    }
                                     let delta = ev.delta.pixel_delta(px(row_height));
                                     let dx_raw: f32 = delta.x.into();
                                     let dy_raw: f32 = delta.y.into();
@@ -211,19 +262,24 @@ impl BatchDiffWorkspace {
                             })
                             .when(row_count > 0, |el| {
                                 let diff_for_list = diff_arc.clone().unwrap();
+                                let wrapped_for_list = wrapped_arc.clone();
                                 let mode = self.diff_mode;
                                 let font_size = self.font_size;
                                 let sel_line = self.selected_line_no;
-                                let horiz_offset = self.horiz_offset;
+                                let horiz_offset = if self.soft_wrap { 0.0 } else { self.horiz_offset };
                                 let active_hunk = self.hunk_focus_active.then_some(self.active_hunk_cursor);
 
                                 let mut list = uniform_list(
                                     "diff-virtual-list",
                                     row_count,
                                     cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
-                                        let hunk_indices = match mode {
-                                            DiffMode::Split => &diff_for_list.split_hunk_indices,
-                                            DiffMode::Unified => &diff_for_list.unified_hunk_indices,
+                                        let hunk_indices: &[usize] = if let Some(w) = wrapped_for_list.as_ref() {
+                                            &w.hunk_indices
+                                        } else {
+                                            match mode {
+                                                DiffMode::Split => &diff_for_list.split_hunk_indices,
+                                                DiffMode::Unified => &diff_for_list.unified_hunk_indices,
+                                            }
                                         };
                                         let hunk_total = hunk_indices.len();
                                         range
@@ -239,26 +295,40 @@ impl BatchDiffWorkspace {
                                                         )
                                                     });
                                                 match mode {
-                                                    DiffMode::Split => render_split_row(
-                                                        ix,
-                                                        &diff_for_list.split_rows[ix],
-                                                        font_size,
-                                                        row_height,
-                                                        sel_line,
-                                                        horiz_offset,
-                                                        hunk_info,
-                                                        cx,
-                                                    ),
-                                                    DiffMode::Unified => render_unified_row(
-                                                        ix,
-                                                        &diff_for_list.unified_rows[ix],
-                                                        font_size,
-                                                        row_height,
-                                                        sel_line,
-                                                        horiz_offset,
-                                                        hunk_info,
-                                                        cx,
-                                                    ),
+                                                    DiffMode::Split => {
+                                                        let row = if let Some(w) = wrapped_for_list.as_ref() {
+                                                            &w.split_rows[ix]
+                                                        } else {
+                                                            &diff_for_list.split_rows[ix]
+                                                        };
+                                                        render_split_row(
+                                                            ix,
+                                                            row,
+                                                            font_size,
+                                                            row_height,
+                                                            sel_line,
+                                                            horiz_offset,
+                                                            hunk_info,
+                                                            cx,
+                                                        )
+                                                    }
+                                                    DiffMode::Unified => {
+                                                        let row = if let Some(w) = wrapped_for_list.as_ref() {
+                                                            &w.unified_rows[ix]
+                                                        } else {
+                                                            &diff_for_list.unified_rows[ix]
+                                                        };
+                                                        render_unified_row(
+                                                            ix,
+                                                            row,
+                                                            font_size,
+                                                            row_height,
+                                                            sel_line,
+                                                            horiz_offset,
+                                                            hunk_info,
+                                                            cx,
+                                                        )
+                                                    }
                                                 }
                                             })
                                             .collect()
@@ -275,6 +345,7 @@ impl BatchDiffWorkspace {
                     .when(row_count > 0, |el| {
                         el.child(self.render_minimap(
                             diff_arc.as_ref().unwrap(),
+                            wrapped_arc.as_ref(),
                             row_count,
                             row_height,
                             cx,
@@ -783,6 +854,27 @@ impl BatchDiffWorkspace {
                 .child(txt)
         });
 
+        let ignore_ws_pill = self.ignore_whitespace.then(|| {
+            div()
+                .id("btn-subbar-ignore-ws")
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(3.5))
+                .bg(Palette::accent_soft_bg())
+                .border_1()
+                .border_color(Palette::accent_soft_border())
+                .cursor_pointer()
+                .font_family("Menlo")
+                .text_size(px(9.5))
+                .text_color(Palette::accent_text())
+                .hover(|s| s.opacity(0.85))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_view_options_popover = true;
+                    cx.notify();
+                }))
+                .child(t("Whitespace ignored"))
+        });
+
         match self.diff_mode {
             DiffMode::Split => div()
                 .h(px(25.0))
@@ -837,6 +929,7 @@ impl BatchDiffWorkspace {
                                 .gap(px(8.0))
                                 .children(sha_pill)
                                 .child(right_label)
+                                .children(ignore_ws_pill)
                                 .children(horiz_pill),
                         )
                         .children(hunk_widget),
@@ -861,6 +954,7 @@ impl BatchDiffWorkspace {
                         .gap(px(8.0))
                         .children(sha_pill)
                         .child(unified_label)
+                        .children(ignore_ws_pill)
                         .children(horiz_pill),
                 )
                 .children(hunk_widget),
@@ -1005,13 +1099,7 @@ impl BatchDiffWorkspace {
     }
 
     pub fn scroll_diff_from_minimap_y(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
-        let Some(diff) = self.current_diff.as_ref() else {
-            return;
-        };
-        let total_rows = match self.diff_mode {
-            DiffMode::Split => diff.split_rows.len(),
-            DiffMode::Unified => diff.unified_rows.len(),
-        };
+        let total_rows = self.active_diff_row_count();
         if total_rows == 0 {
             return;
         }
@@ -1047,18 +1135,28 @@ impl BatchDiffWorkspace {
     fn render_minimap(
         &self,
         diff: &Arc<RenderedFileDiff>,
+        wrapped: Option<&Arc<WrappedDiffView>>,
         total_rows: usize,
         row_height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mark_runs = Arc::new(merge_mark_runs(match self.diff_mode {
-            DiffMode::Split => &diff.split_marks,
-            DiffMode::Unified => &diff.unified_marks,
-        }));
+        let marks_slice: &[MinimapMark] = if let Some(w) = wrapped {
+            &w.marks
+        } else {
+            match self.diff_mode {
+                DiffMode::Split => &diff.split_marks,
+                DiffMode::Unified => &diff.unified_marks,
+            }
+        };
+        let mark_runs = Arc::new(merge_mark_runs(marks_slice));
         let active_hunk_range: Option<(usize, usize)> = if self.hunk_focus_active {
-            let indices = match self.diff_mode {
-                DiffMode::Split => &diff.split_hunk_indices,
-                DiffMode::Unified => &diff.unified_hunk_indices,
+            let indices: &[usize] = if let Some(w) = wrapped {
+                &w.hunk_indices
+            } else {
+                match self.diff_mode {
+                    DiffMode::Split => &diff.split_hunk_indices,
+                    DiffMode::Unified => &diff.unified_hunk_indices,
+                }
             };
             indices.get(self.active_hunk_cursor).map(|&start| {
                 let next_start = indices
@@ -1301,7 +1399,11 @@ fn render_split_cell(
                 .justify_end()
                 .text_size(px((font_size - 1.5).max(9.5)))
                 .text_color(gutter_fg)
-                .child(c.line_no.to_string()),
+                .child(if c.is_continuation {
+                    String::new()
+                } else {
+                    c.line_no.to_string()
+                }),
         )
         .child(
             div()
@@ -1313,7 +1415,7 @@ fn render_split_cell(
                 .justify_center()
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(sign_fg)
-                .child(sign),
+                .child(if c.is_continuation { " " } else { sign }),
         )
         .child(
             div()
@@ -1362,6 +1464,7 @@ fn render_unified_row(
             old_line,
             new_line,
             line,
+            is_continuation,
         } => {
             let line_target = new_line.or(*old_line);
             let is_line_selected = line_target.is_some() && line_target == selected_line;
@@ -1424,7 +1527,11 @@ fn render_unified_row(
                         .justify_end()
                         .text_size(px((font_size - 1.5).max(9.5)))
                         .text_color(gutter_fg)
-                        .child(old_line.map(|n| n.to_string()).unwrap_or_default()),
+                        .child(if *is_continuation {
+                            String::new()
+                        } else {
+                            old_line.map(|n| n.to_string()).unwrap_or_default()
+                        }),
                 )
                 .child(
                     div()
@@ -1440,7 +1547,11 @@ fn render_unified_row(
                         .justify_end()
                         .text_size(px((font_size - 1.5).max(9.5)))
                         .text_color(gutter_fg)
-                        .child(new_line.map(|n| n.to_string()).unwrap_or_default()),
+                        .child(if *is_continuation {
+                            String::new()
+                        } else {
+                            new_line.map(|n| n.to_string()).unwrap_or_default()
+                        }),
                 )
                 .child(
                     div()
@@ -1452,7 +1563,7 @@ fn render_unified_row(
                         .justify_center()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(sign_fg)
-                        .child(sign),
+                        .child(if *is_continuation { " " } else { sign }),
                 )
                 .child(
                     div()

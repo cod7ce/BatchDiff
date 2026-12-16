@@ -1154,10 +1154,7 @@ impl BatchDiffWorkspace {
                                                                 .font_family("Menlo")
                                                                 .text_size(px(12.0))
                                                                 .text_color(status_color)
-                                                                .when(is_rev, |el| {
-                                                                    el.opacity(0.45)
-                                                                        .line_through()
-                                                                })
+                                                                .when(is_rev, |el| el.opacity(0.5))
                                                                 .child(if file.commit_hash.is_some() {
                                                                     file.key.rel_path.clone()
                                                                 } else {
@@ -1177,6 +1174,7 @@ impl BatchDiffWorkspace {
                                                                     gpui::FontWeight::SEMIBOLD,
                                                                 )
                                                                 .text_color(status_color)
+                                                                .when(is_rev, |el| el.opacity(0.5))
                                                                 .child(display_status.short_tag()),
                                                         )
                                                         .into_any_element()

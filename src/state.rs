@@ -20,6 +20,12 @@ fn default_glass() -> bool {
 pub struct AppStateStore {
     pub last_batch_id: Option<String>,
     pub diff_mode: DiffMode,
+    #[serde(default)]
+    pub soft_wrap: bool,
+    #[serde(default)]
+    pub show_whitespace: bool,
+    #[serde(default)]
+    pub ignore_whitespace: bool,
     pub diff_scope: DiffScope,
     #[serde(default)]
     pub committed_view_mode: CommittedViewMode,
@@ -54,6 +60,9 @@ impl Default for AppStateStore {
         Self {
             last_batch_id: None,
             diff_mode: DiffMode::Split,
+            soft_wrap: false,
+            show_whitespace: false,
+            ignore_whitespace: false,
             diff_scope: DiffScope::Unstaged,
             committed_view_mode: CommittedViewMode::Commits,
             dirty_only: true,

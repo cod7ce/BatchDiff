@@ -393,6 +393,7 @@ pub struct SplitCell {
     pub line_no: usize,
     pub kind: LineKind,
     pub line: HighlightedLine,
+    pub is_continuation: bool,
 }
 
 /// A single virtualized row in Unified mode.
@@ -407,6 +408,7 @@ pub enum UnifiedRow {
         old_line: Option<usize>,
         new_line: Option<usize>,
         line: HighlightedLine,
+        is_continuation: bool,
     },
     Notice(String),
 }

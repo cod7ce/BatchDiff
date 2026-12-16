@@ -32,8 +32,8 @@ use ui::{
     PrevScope, PrevTab, Quit,
     RefreshBatch, ScrollHorizReset, ScrollLeft, ScrollRight, SelectTab1, SelectTab2, SelectTab3,
     SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, StageSelectedFile,
-    ToggleNotesPanel, ToggleReviewed, ToggleShortcuts, ToggleSidebar, ToggleSplitMode,
-    UnstageSelectedFile,
+    ToggleIgnoreWhitespace, ToggleNotesPanel, ToggleReviewed, ToggleShortcuts,
+    ToggleShowWhitespace, ToggleSidebar, ToggleSoftWrap, ToggleSplitMode, UnstageSelectedFile,
 };
 
 const APP_NAME: &str = "BatchDiff · ONES";
@@ -89,6 +89,18 @@ impl AssetSource for Assets {
             "icons/diff-unified.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/diff-unified.svg"
             )))),
+            "icons/sliders.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/sliders.svg"
+            )))),
+            "icons/wrap-text.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/wrap-text.svg"
+            )))),
+            "icons/whitespace.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/whitespace.svg"
+            )))),
+            "icons/ignore-whitespace.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/ignore-whitespace.svg"
+            )))),
             "icons/chevron-down.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/chevron-down.svg"
             )))),
@@ -143,6 +155,10 @@ impl AssetSource for Assets {
             "icons/notes.svg",
             "icons/diff-split.svg",
             "icons/diff-unified.svg",
+            "icons/sliders.svg",
+            "icons/wrap-text.svg",
+            "icons/whitespace.svg",
+            "icons/ignore-whitespace.svg",
             "icons/chevron-down.svg",
             "icons/chevron-right.svg",
             "icons/fold-all.svg",
@@ -228,13 +244,14 @@ fn run_dump_mode(hint: Option<&str>, paths: &[PathBuf]) {
             if cnt > 0 {
                 println!("  [{}] branch={} ({} files)", r.repo_name, r.branch, cnt);
                 for f in r.files.iter().filter(|f| f.matches_scope(model::DiffScope::Unstaged)).take(3) {
-                    let raw = git::diff::load_file_diff(f, model::DiffScope::Unstaged, 3);
+                    let raw = git::diff::load_file_diff(f, model::DiffScope::Unstaged, 3, false);
                     let rendered = syntax::build_rendered_diff(
                         f.key.clone(),
                         model::DiffScope::Unstaged,
                         3,
                         raw,
                         true,
+                        false,
                     );
                     println!(
                         "     {} {} (+{} -{}) -> {} split rows, {} unified rows, {} hunks",
@@ -297,6 +314,9 @@ pub fn apply_app_menus(lang: locale::Language, cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action(m("Toggle Sidebar"), ToggleSidebar),
                 MenuItem::action(m("Toggle Split / Unified"), ToggleSplitMode),
+                MenuItem::action(m("Soft Wrap"), ToggleSoftWrap),
+                MenuItem::action(m("Show Whitespace"), ToggleShowWhitespace),
+                MenuItem::action(m("Ignore Whitespace"), ToggleIgnoreWhitespace),
                 MenuItem::action(m("Toggle AI Review Notes"), ToggleNotesPanel),
                 MenuItem::separator(),
                 MenuItem::action(m("Next File"), NextFile),

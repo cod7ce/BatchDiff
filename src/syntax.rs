@@ -9,7 +9,7 @@ use syntect::highlighting::{FontStyle, Style as SyntectStyle, Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 use crate::model::{
-    DiffScope, FileKey, HighlightedLine, LineKind, MinimapMark, RawDiffLine, RawFileDiff,
+    DiffMode, DiffScope, FileKey, HighlightedLine, LineKind, MinimapMark, RawDiffLine, RawFileDiff,
     RenderedFileDiff, SplitCell, SplitRow, UnifiedRow,
 };
 
@@ -90,6 +90,7 @@ pub fn build_rendered_diff(
     context_lines: usize,
     raw: RawFileDiff,
     is_dark: bool,
+    show_whitespace: bool,
 ) -> RenderedFileDiff {
     let b = bundle();
     let syntax = syntax_for_path(&b.syntax_set, &key.rel_path);
@@ -175,25 +176,37 @@ pub fn build_rendered_diff(
                 let old_spans = highlight_syntax(&mut old_hl, &text, &b.syntax_set);
                 let new_spans = highlight_syntax(&mut new_hl, &text, &b.syntax_set);
 
-                let left_line = HighlightedLine {
-                    text: text.clone(),
-                    highlights: old_spans,
-                };
-                let right_line = HighlightedLine {
-                    text: text.clone(),
-                    highlights: new_spans.clone(),
-                };
+                let left_line = finalize_line(
+                    &lines[i].content,
+                    HighlightedLine {
+                        text: text.clone(),
+                        highlights: old_spans,
+                    },
+                    is_dark,
+                    show_whitespace,
+                );
+                let right_line = finalize_line(
+                    &lines[i].content,
+                    HighlightedLine {
+                        text,
+                        highlights: new_spans,
+                    },
+                    is_dark,
+                    show_whitespace,
+                );
 
                 split_rows.push(SplitRow::Pair {
                     left: Some(SplitCell {
                         line_no: lines[i].old_line.unwrap_or(0),
                         kind: LineKind::Context,
                         line: left_line,
+                        is_continuation: false,
                     }),
                     right: Some(SplitCell {
                         line_no: lines[i].new_line.unwrap_or(0),
                         kind: LineKind::Context,
-                        line: right_line,
+                        line: right_line.clone(),
+                        is_continuation: false,
                     }),
                 });
 
@@ -201,10 +214,8 @@ pub fn build_rendered_diff(
                     kind: LineKind::Context,
                     old_line: lines[i].old_line,
                     new_line: lines[i].new_line,
-                    line: HighlightedLine {
-                        text,
-                        highlights: new_spans,
-                    },
+                    line: right_line,
+                    is_continuation: false,
                 });
                 i += 1;
                 continue;
@@ -237,24 +248,34 @@ pub fn build_rendered_diff(
                         let (del_word_ranges, add_word_ranges) =
                             compute_word_diff_ranges(&old_text, &new_text);
 
-                        let left_hl = HighlightedLine {
-                            highlights: merge_highlights(
-                                &old_syn,
-                                &del_word_ranges,
-                                del_word_bg,
-                                old_text.len(),
-                            ),
-                            text: old_text,
-                        };
-                        let right_hl = HighlightedLine {
-                            highlights: merge_highlights(
-                                &new_syn,
-                                &add_word_ranges,
-                                add_word_bg,
-                                new_text.len(),
-                            ),
-                            text: new_text,
-                        };
+                        let left_hl = finalize_line(
+                            &d.content,
+                            HighlightedLine {
+                                highlights: merge_highlights(
+                                    &old_syn,
+                                    &del_word_ranges,
+                                    del_word_bg,
+                                    old_text.len(),
+                                ),
+                                text: old_text,
+                            },
+                            is_dark,
+                            show_whitespace,
+                        );
+                        let right_hl = finalize_line(
+                            &a.content,
+                            HighlightedLine {
+                                highlights: merge_highlights(
+                                    &new_syn,
+                                    &add_word_ranges,
+                                    add_word_bg,
+                                    new_text.len(),
+                                ),
+                                text: new_text,
+                            },
+                            is_dark,
+                            show_whitespace,
+                        );
 
                         let row_idx = split_rows.len();
                         split_marks.push(MinimapMark {
@@ -266,11 +287,13 @@ pub fn build_rendered_diff(
                                 line_no: d.old_line.unwrap_or(0),
                                 kind: LineKind::Deleted,
                                 line: left_hl.clone(),
+                                is_continuation: false,
                             }),
                             right: Some(SplitCell {
                                 line_no: a.new_line.unwrap_or(0),
                                 kind: LineKind::Added,
                                 line: right_hl.clone(),
+                                is_continuation: false,
                             }),
                         });
 
@@ -280,10 +303,15 @@ pub fn build_rendered_diff(
                     (Some(d), None) => {
                         let old_text = expand_tabs(&d.content);
                         let old_syn = highlight_syntax(&mut old_hl, &old_text, &b.syntax_set);
-                        let left_hl = HighlightedLine {
-                            text: old_text,
-                            highlights: old_syn,
-                        };
+                        let left_hl = finalize_line(
+                            &d.content,
+                            HighlightedLine {
+                                text: old_text,
+                                highlights: old_syn,
+                            },
+                            is_dark,
+                            show_whitespace,
+                        );
 
                         let row_idx = split_rows.len();
                         split_marks.push(MinimapMark {
@@ -295,6 +323,7 @@ pub fn build_rendered_diff(
                                 line_no: d.old_line.unwrap_or(0),
                                 kind: LineKind::Deleted,
                                 line: left_hl.clone(),
+                                is_continuation: false,
                             }),
                             right: None,
                         });
@@ -303,10 +332,15 @@ pub fn build_rendered_diff(
                     (None, Some(a)) => {
                         let new_text = expand_tabs(&a.content);
                         let new_syn = highlight_syntax(&mut new_hl, &new_text, &b.syntax_set);
-                        let right_hl = HighlightedLine {
-                            text: new_text,
-                            highlights: new_syn,
-                        };
+                        let right_hl = finalize_line(
+                            &a.content,
+                            HighlightedLine {
+                                text: new_text,
+                                highlights: new_syn,
+                            },
+                            is_dark,
+                            show_whitespace,
+                        );
 
                         let row_idx = split_rows.len();
                         split_marks.push(MinimapMark {
@@ -319,6 +353,7 @@ pub fn build_rendered_diff(
                                 line_no: a.new_line.unwrap_or(0),
                                 kind: LineKind::Added,
                                 line: right_hl.clone(),
+                                is_continuation: false,
                             }),
                         });
                         rendered_adds.push((a.new_line.unwrap_or(0), right_hl));
@@ -339,6 +374,7 @@ pub fn build_rendered_diff(
                     old_line: Some(ol),
                     new_line: None,
                     line,
+                    is_continuation: false,
                 });
             }
             for (nl, line) in rendered_adds {
@@ -352,6 +388,7 @@ pub fn build_rendered_diff(
                     old_line: None,
                     new_line: Some(nl),
                     line,
+                    is_continuation: false,
                 });
             }
         }
@@ -394,25 +431,419 @@ pub fn build_rendered_diff(
     }
 }
 
+fn char_display_width(c: char) -> usize {
+    let cp = c as u32;
+    if (0x1100..=0x115F).contains(&cp)
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x20000..=0x3FFFD).contains(&cp)
+    {
+        2
+    } else {
+        1
+    }
+}
+
 fn display_cols(s: &str) -> usize {
-    s.chars()
-        .map(|c| {
-            let cp = c as u32;
-            if (0x1100..=0x115F).contains(&cp)
-                || (0x2E80..=0xA4CF).contains(&cp)
-                || (0xAC00..=0xD7A3).contains(&cp)
-                || (0xF900..=0xFAFF).contains(&cp)
-                || (0xFE10..=0xFE6F).contains(&cp)
-                || (0xFF00..=0xFF60).contains(&cp)
-                || (0xFFE0..=0xFFE6).contains(&cp)
-                || (0x20000..=0x3FFFD).contains(&cp)
-            {
-                2
+    s.chars().map(char_display_width).sum()
+}
+
+fn finalize_line(
+    raw_content: &str,
+    hl: HighlightedLine,
+    is_dark: bool,
+    show_whitespace: bool,
+) -> HighlightedLine {
+    if !show_whitespace {
+        return hl;
+    }
+    apply_whitespace_markers(raw_content, hl, is_dark)
+}
+
+/// Replace spaces with `·` and tabs with `→   `, highlighting invisible characters subtly
+/// and emphasizing trailing whitespace in rose while preserving syntax + word-diff highlights.
+fn apply_whitespace_markers(
+    raw_content: &str,
+    hl: HighlightedLine,
+    is_dark: bool,
+) -> HighlightedLine {
+    if raw_content.is_empty() {
+        return hl;
+    }
+
+    let trailing_raw_idx = raw_content
+        .char_indices()
+        .rev()
+        .take_while(|&(_, ch)| ch == ' ' || ch == '\t')
+        .last()
+        .map(|(idx, _)| idx)
+        .unwrap_or(raw_content.len());
+
+    let orig_len = hl.text.len();
+    let mut orig_to_new = vec![0usize; orig_len + 1];
+    let mut new_text = String::with_capacity(orig_len + 16);
+    // (byte_range_in_new_text, is_tab_glyph, is_trailing)
+    let mut ws_spans: Vec<(Range<usize>, bool, bool)> = Vec::new();
+    let mut trailing_bg_spans: Vec<Range<usize>> = Vec::new();
+
+    let mut orig_pos = 0usize;
+    for (raw_idx, ch) in raw_content.char_indices() {
+        let is_trailing = raw_idx >= trailing_raw_idx;
+        let new_start = new_text.len();
+        if ch == '\t' {
+            new_text.push('→');
+            let arrow_end = new_text.len();
+            new_text.push_str("   ");
+            let new_end = new_text.len();
+            if orig_pos <= orig_len {
+                orig_to_new[orig_pos] = new_start;
+            }
+            if orig_pos + 1 <= orig_len {
+                orig_to_new[orig_pos + 1] = arrow_end;
+            }
+            if orig_pos + 2 <= orig_len {
+                orig_to_new[orig_pos + 2] = arrow_end + 1;
+            }
+            if orig_pos + 3 <= orig_len {
+                orig_to_new[orig_pos + 3] = arrow_end + 2;
+            }
+            if orig_pos + 4 <= orig_len {
+                orig_to_new[orig_pos + 4] = new_end;
+            }
+            ws_spans.push((new_start..arrow_end, true, is_trailing));
+            if is_trailing {
+                trailing_bg_spans.push(new_start..new_end);
+            }
+            orig_pos += 4;
+        } else if ch == ' ' {
+            new_text.push('·');
+            let new_end = new_text.len();
+            if orig_pos <= orig_len {
+                orig_to_new[orig_pos] = new_start;
+            }
+            if orig_pos + 1 <= orig_len {
+                orig_to_new[orig_pos + 1] = new_end;
+            }
+            ws_spans.push((new_start..new_end, false, is_trailing));
+            if is_trailing {
+                trailing_bg_spans.push(new_start..new_end);
+            }
+            orig_pos += 1;
+        } else {
+            let clen = ch.len_utf8();
+            new_text.push(ch);
+            for k in 0..=clen {
+                if orig_pos + k <= orig_len {
+                    orig_to_new[orig_pos + k] = new_start + k;
+                }
+            }
+            orig_pos += clen;
+        }
+    }
+    if orig_pos <= orig_len {
+        orig_to_new[orig_len] = new_text.len();
+    }
+
+    if ws_spans.is_empty() {
+        return hl;
+    }
+
+    let new_len = new_text.len();
+    let mut remapped: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(hl.highlights.len());
+    for (r, style) in hl.highlights {
+        let s = orig_to_new[r.start.min(orig_len)];
+        let e = orig_to_new[r.end.min(orig_len)];
+        if e > s && e <= new_len {
+            remapped.push((s..e, style));
+        }
+    }
+
+    let space_fg: Hsla = if is_dark {
+        rgba(0x6e7b9495).into()
+    } else {
+        rgba(0x7d8590a0).into()
+    };
+    let tab_fg: Hsla = if is_dark {
+        rgba(0x60a5fab0).into()
+    } else {
+        rgba(0x0969dab0).into()
+    };
+    let trail_fg: Hsla = if is_dark {
+        rgba(0xff7b72d8).into()
+    } else {
+        rgba(0xcf222ed8).into()
+    };
+    let trail_bg: Hsla = if is_dark {
+        rgba(0xf8514948).into()
+    } else {
+        rgba(0xcf222e36).into()
+    };
+
+    let mut points: Vec<usize> =
+        Vec::with_capacity(remapped.len() * 2 + ws_spans.len() * 2 + trailing_bg_spans.len() * 2 + 2);
+    points.push(0);
+    points.push(new_len);
+    for (r, _) in &remapped {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    for (r, _, _) in &ws_spans {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    for r in &trailing_bg_spans {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    points.sort_unstable();
+    points.dedup();
+
+    let mut merged = Vec::with_capacity(points.len());
+    for win in points.windows(2) {
+        let start = win[0];
+        let end = win[1];
+        if start >= end {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        let mut has_any = false;
+
+        if let Some((_, base)) = remapped.iter().find(|(r, _)| r.start <= start && r.end >= end) {
+            style = *base;
+            has_any = true;
+        }
+        if let Some(&(_, is_tab, is_trail)) =
+            ws_spans.iter().find(|(r, _, _)| r.start <= start && r.end >= end)
+        {
+            style.color = Some(if is_trail {
+                trail_fg
+            } else if is_tab {
+                tab_fg
             } else {
-                1
+                space_fg
+            });
+            has_any = true;
+        }
+        if trailing_bg_spans
+            .iter()
+            .any(|r| r.start <= start && r.end >= end)
+        {
+            style.background_color = Some(trail_bg);
+            has_any = true;
+        }
+        if has_any {
+            merged.push((start..end, style));
+        }
+    }
+
+    HighlightedLine {
+        text: new_text,
+        highlights: merged,
+    }
+}
+
+/// Visual-line-wrapped diff representation for `uniform_list` soft wrap rendering.
+#[derive(Debug, Clone)]
+pub struct WrappedDiffView {
+    pub split_rows: Vec<SplitRow>,
+    pub unified_rows: Vec<UnifiedRow>,
+    pub hunk_indices: Vec<usize>,
+    pub marks: Vec<MinimapMark>,
+}
+
+impl WrappedDiffView {
+    pub fn build(diff: &RenderedFileDiff, mode: DiffMode, wrap_cols: usize) -> Self {
+        let max_cols = wrap_cols.max(12);
+        match mode {
+            DiffMode::Split => {
+                let mut split_rows = Vec::with_capacity(diff.split_rows.len());
+                let mut hunk_indices = Vec::with_capacity(diff.split_hunk_indices.len());
+                let mut marks = Vec::with_capacity(diff.split_marks.len());
+
+                for row in &diff.split_rows {
+                    match row {
+                        SplitRow::HunkHeader {
+                            header,
+                            expandable_lines,
+                        } => {
+                            hunk_indices.push(split_rows.len());
+                            split_rows.push(SplitRow::HunkHeader {
+                                header: header.clone(),
+                                expandable_lines: *expandable_lines,
+                            });
+                        }
+                        SplitRow::Notice(msg) => {
+                            split_rows.push(SplitRow::Notice(msg.clone()));
+                        }
+                        SplitRow::Pair { left, right } => {
+                            let l_chunks = left
+                                .as_ref()
+                                .map(|c| wrap_highlighted_line(&c.line, max_cols));
+                            let r_chunks = right
+                                .as_ref()
+                                .map(|c| wrap_highlighted_line(&c.line, max_cols));
+                            let n = l_chunks
+                                .as_ref()
+                                .map(|v| v.len())
+                                .unwrap_or(0)
+                                .max(r_chunks.as_ref().map(|v| v.len()).unwrap_or(0))
+                                .max(1);
+                            let mark_kind = match (
+                                left.as_ref().map(|c| c.kind),
+                                right.as_ref().map(|c| c.kind),
+                            ) {
+                                (_, Some(LineKind::Added)) => Some(LineKind::Added),
+                                (Some(LineKind::Deleted), _) => Some(LineKind::Deleted),
+                                _ => None,
+                            };
+                            for k in 0..n {
+                                let row_ix = split_rows.len();
+                                if let Some(kind) = mark_kind {
+                                    marks.push(MinimapMark {
+                                        row_index: row_ix,
+                                        kind,
+                                    });
+                                }
+                                let l_cell = left.as_ref().and_then(|c| {
+                                    l_chunks.as_ref().and_then(|v| v.get(k)).map(|hl| SplitCell {
+                                        line_no: c.line_no,
+                                        kind: c.kind,
+                                        line: hl.clone(),
+                                        is_continuation: k > 0,
+                                    })
+                                });
+                                let r_cell = right.as_ref().and_then(|c| {
+                                    r_chunks.as_ref().and_then(|v| v.get(k)).map(|hl| SplitCell {
+                                        line_no: c.line_no,
+                                        kind: c.kind,
+                                        line: hl.clone(),
+                                        is_continuation: k > 0,
+                                    })
+                                });
+                                split_rows.push(SplitRow::Pair {
+                                    left: l_cell,
+                                    right: r_cell,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                Self {
+                    split_rows,
+                    unified_rows: Vec::new(),
+                    hunk_indices,
+                    marks,
+                }
+            }
+            DiffMode::Unified => {
+                let mut unified_rows = Vec::with_capacity(diff.unified_rows.len());
+                let mut hunk_indices = Vec::with_capacity(diff.unified_hunk_indices.len());
+                let mut marks = Vec::with_capacity(diff.unified_marks.len());
+
+                for row in &diff.unified_rows {
+                    match row {
+                        UnifiedRow::HunkHeader {
+                            header,
+                            expandable_lines,
+                        } => {
+                            hunk_indices.push(unified_rows.len());
+                            unified_rows.push(UnifiedRow::HunkHeader {
+                                header: header.clone(),
+                                expandable_lines: *expandable_lines,
+                            });
+                        }
+                        UnifiedRow::Notice(msg) => {
+                            unified_rows.push(UnifiedRow::Notice(msg.clone()));
+                        }
+                        UnifiedRow::Line {
+                            kind,
+                            old_line,
+                            new_line,
+                            line,
+                            ..
+                        } => {
+                            let chunks = wrap_highlighted_line(line, max_cols);
+                            for (k, chunk) in chunks.into_iter().enumerate() {
+                                let row_ix = unified_rows.len();
+                                if *kind != LineKind::Context {
+                                    marks.push(MinimapMark {
+                                        row_index: row_ix,
+                                        kind: *kind,
+                                    });
+                                }
+                                unified_rows.push(UnifiedRow::Line {
+                                    kind: *kind,
+                                    old_line: *old_line,
+                                    new_line: *new_line,
+                                    line: chunk,
+                                    is_continuation: k > 0,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                Self {
+                    split_rows: Vec::new(),
+                    unified_rows,
+                    hunk_indices,
+                    marks,
+                }
+            }
+        }
+    }
+}
+
+/// Split a `HighlightedLine` into visual lines whose display column width is `<= max_cols`,
+/// slicing and shifting all syntax/word-diff highlight byte ranges cleanly at char boundaries.
+pub fn wrap_highlighted_line(line: &HighlightedLine, max_cols: usize) -> Vec<HighlightedLine> {
+    let max_cols = max_cols.max(8);
+    if display_cols(&line.text) <= max_cols {
+        return vec![line.clone()];
+    }
+
+    let mut chunk_ranges: Vec<Range<usize>> = Vec::new();
+    let mut cur_start = 0usize;
+    let mut cur_cols = 0usize;
+
+    for (idx, ch) in line.text.char_indices() {
+        let w = char_display_width(ch);
+        if cur_cols + w > max_cols && idx > cur_start {
+            chunk_ranges.push(cur_start..idx);
+            cur_start = idx;
+            cur_cols = w;
+        } else {
+            cur_cols += w;
+        }
+    }
+    chunk_ranges.push(cur_start..line.text.len());
+
+    chunk_ranges
+        .into_iter()
+        .map(|chunk| {
+            let sub_text = line.text[chunk.clone()].to_string();
+            let mut sub_hl = Vec::new();
+            for (r, style) in &line.highlights {
+                if r.end <= chunk.start || r.start >= chunk.end {
+                    continue;
+                }
+                let s = r.start.max(chunk.start) - chunk.start;
+                let e = r.end.min(chunk.end) - chunk.start;
+                if e > s {
+                    sub_hl.push((s..e, *style));
+                }
+            }
+            HighlightedLine {
+                text: sub_text,
+                highlights: sub_hl,
             }
         })
-        .sum()
+        .collect()
 }
 
 fn expand_tabs(s: &str) -> String {
@@ -598,6 +1029,50 @@ mod tests {
         for (r, _) in &merged {
             assert!(new.is_char_boundary(r.start));
             assert!(new.is_char_boundary(r.end));
+        }
+    }
+
+    #[test]
+    fn whitespace_markers_preserve_char_boundaries_and_flag_trailing() {
+        let raw = "\tlet x = \"中文\"  ";
+        let expanded = expand_tabs(raw);
+        let base = HighlightedLine {
+            text: expanded.clone(),
+            highlights: vec![(4..7, HighlightStyle::default())],
+        };
+        let marked = apply_whitespace_markers(raw, base, true);
+        assert!(marked.text.starts_with("→   "));
+        assert!(marked.text.ends_with("··"));
+        for w in marked.highlights.windows(2) {
+            assert!(w[0].0.end <= w[1].0.start);
+        }
+        for (r, _) in &marked.highlights {
+            assert!(marked.text.is_char_boundary(r.start));
+            assert!(marked.text.is_char_boundary(r.end));
+        }
+        // Trailing dots should carry a trailing background highlight
+        let last = marked.highlights.last().unwrap();
+        assert!(last.1.background_color.is_some());
+    }
+
+    #[test]
+    fn wrap_highlighted_line_splits_cjk_and_remaps_highlights() {
+        let text = "    description = \"强制重建向量索引并覆盖旧分片缓存\"".to_string();
+        let hl = HighlightedLine {
+            highlights: vec![(4..15, HighlightStyle::default()), (18..text.len(), HighlightStyle::default())],
+            text,
+        };
+        let chunks = wrap_highlighted_line(&hl, 20);
+        assert!(chunks.len() >= 3);
+        let rejoined: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(rejoined, hl.text);
+        for chunk in &chunks {
+            assert!(display_cols(&chunk.text) <= 20);
+            for (r, _) in &chunk.highlights {
+                assert!(chunk.text.is_char_boundary(r.start));
+                assert!(chunk.text.is_char_boundary(r.end));
+                assert!(r.end <= chunk.text.len());
+            }
         }
     }
 }

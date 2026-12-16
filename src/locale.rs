@@ -259,6 +259,18 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Custom" => "自定义分组",
         "Split" => "分栏",
         "Unified" => "单栏",
+        "Diff View Options" => "Diff 视图选项",
+        "Diff Layout" => "视图布局",
+        "Soft Wrap" => "自动换行",
+        "Wrap long lines without horizontal scroll" => "长行折行显示，无需横向滚动",
+        "Show Whitespace" => "显示空白字符",
+        "Render spaces ·, tabs → & trailing spaces" => "空格 · / Tab → / 尾随空格高亮",
+        "Ignore Whitespace" => "忽略空白差异",
+        "Hide indentation-only diffs (git diff -w)" => "过滤纯缩进变更（git diff -w）",
+        "Whitespace ignored" => "已忽略空白差异",
+        "Only whitespace changes in this file (Ignore Whitespace is enabled)." => {
+            "此文件仅包含空白字符变更（已开启忽略空白差异）。"
+        }
         "AI Notes" => "AI 备注",
         "Add review note for AI (e.g. missing nil check)…" => "为 AI 添加审阅备注（如：缺少空值检查）…",
         "Select a file to attach a note" => "请先选择要添加备注的文件",
