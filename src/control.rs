@@ -48,7 +48,10 @@ pub enum ControlCommand {
     },
     GroupRemove {
         group: String,
-        repos: Vec<PathBuf>,
+        #[serde(default)]
+        repos: Vec<String>,
+        #[serde(default)]
+        branch: Option<String>,
     },
     GroupRename {
         group: String,
@@ -326,8 +329,8 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     (
         "group",
         "remove",
-        "--group <ID或组名> --repo <路径>...",
-        "从已有分组中移除指定仓库。",
+        "--group <ID或组名> [--repo <路径或仓库名>...] [--branch <分支或通配符>]",
+        "从已有分组中移除指定仓库（--repo 支持传绝对/相对路径、子目录或仓库名如 ones-aip/ones22304513；也可按 --branch 批量移除）。",
     ),
     (
         "group",
@@ -422,6 +425,7 @@ fn show_help(topic: &[String]) -> Result<(), String> {
             "\n示例：\n  \
             batchdiff group create --name 'P5056 交付物' --branch P5056 --dirty --upsert --open\n  \
             batchdiff group add --group 'P5056 交付物' --repo ~/Workspace/ones-project-api\n  \
+            batchdiff group remove --group 'P5056 交付物' --repo ones-project-api\n  \
             batchdiff group list"
         );
     } else if family == "tab" {
@@ -539,7 +543,7 @@ fn parse_group_args(args: &[String]) -> Result<ControlCommand, String> {
 
     let mut name: Option<String> = None;
     let mut group: Option<String> = None;
-    let mut repos: Vec<PathBuf> = Vec::new();
+    let mut raw_repos: Vec<String> = Vec::new();
     let mut scan: Option<PathBuf> = None;
     let mut branch: Option<String> = None;
     let mut dirty_only = false;
@@ -568,7 +572,7 @@ fn parse_group_args(args: &[String]) -> Result<ControlCommand, String> {
                 let val = rest
                     .get(idx + 1)
                     .ok_or_else(|| format!("{} requires a value", rest[idx]))?;
-                repos.push(absolutize_arg_path(val)?);
+                raw_repos.push(val.clone());
                 idx += 2;
             }
             "--scan" | "--dir" => {
@@ -615,6 +619,10 @@ fn parse_group_args(args: &[String]) -> Result<ControlCommand, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "--name is required".to_string())?;
+            let repos = raw_repos
+                .iter()
+                .map(|s| absolutize_arg_path(s))
+                .collect::<Result<Vec<_>, _>>()?;
             Ok(ControlCommand::GroupCreate {
                 name,
                 repos,
@@ -631,6 +639,10 @@ fn parse_group_args(args: &[String]) -> Result<ControlCommand, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "--group is required".to_string())?;
+            let repos = raw_repos
+                .iter()
+                .map(|s| absolutize_arg_path(s))
+                .collect::<Result<Vec<_>, _>>()?;
             if repos.is_empty() && scan.is_none() && branch.is_none() && !dirty_only {
                 return Err(
                     "Provide at least one --repo <path>, or --branch / --scan / --dirty to add repositories."
@@ -650,10 +662,30 @@ fn parse_group_args(args: &[String]) -> Result<ControlCommand, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "--group is required".to_string())?;
-            if repos.is_empty() {
-                return Err("Provide at least one --repo <path> to remove.".to_string());
+            if raw_repos.is_empty() && branch.is_none() {
+                return Err(
+                    "Provide at least one --repo <path|name> or --branch <pattern> to remove."
+                        .to_string(),
+                );
             }
-            Ok(ControlCommand::GroupRemove { group, repos })
+            // Preserve repo names (e.g. `ppm` or `ones-aip/ones22304513`) when not an existing filesystem path,
+            // while absolutizing real paths (e.g. `.` or `./sub`) relative to caller's cwd.
+            let repos = raw_repos
+                .into_iter()
+                .map(|raw| {
+                    let abs = absolutize_arg_path(&raw)?;
+                    if abs.exists() {
+                        Ok(abs.display().to_string())
+                    } else {
+                        Ok(raw)
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(ControlCommand::GroupRemove {
+                group,
+                repos,
+                branch,
+            })
         }
         "rename" => {
             let group = group
@@ -827,6 +859,28 @@ mod tests {
                 path: PathBuf::from("/tmp"),
                 group: None,
                 no_focus: false,
+            }
+        );
+
+        let remove_by_name: Vec<String> = [
+            "group",
+            "remove",
+            "--group",
+            "P5056",
+            "--repo",
+            "ones-aip/ones22304513",
+            "--branch",
+            "old-*",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            parse_cli_command(&remove_by_name).unwrap().unwrap(),
+            ControlCommand::GroupRemove {
+                group: "P5056".to_string(),
+                repos: vec!["ones-aip/ones22304513".to_string()],
+                branch: Some("old-*".to_string()),
             }
         );
     }

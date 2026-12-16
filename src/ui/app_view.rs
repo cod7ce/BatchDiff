@@ -26,9 +26,9 @@ use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
 use crate::git::status::{fetch_repo, inspect_repo};
 use crate::locale::{self, Language, is_zh, t};
 use crate::model::{
-    BatchOrigin, BranchRemoteInfo, ChangedFile, CustomGroup, DiffMode, DiffScope, ExternalEditor,
-    FileKey, FileStatus, RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec,
-    WorktreeBatch,
+    BatchOrigin, BranchRemoteInfo, ChangedFile, CommitEntry, CommittedViewMode, CustomGroup,
+    DiffMode, DiffScope, ExternalEditor, FileKey, FileStatus, RenderedFileDiff, ReviewComment,
+    ScannedRepoCandidate, TabSpec, WorktreeBatch,
 };
 use crate::state::AppStateStore;
 use crate::syntax::build_rendered_diff;
@@ -73,6 +73,14 @@ pub enum SidebarRow {
         is_clean: bool,
         has_error: bool,
     },
+    CommitHeader {
+        repo_name: String,
+        hash: String,
+        short_hash: String,
+        subject: String,
+        file_count: usize,
+        collapsed: bool,
+    },
     DirHeader {
         repo_name: String,
         display_name: String,
@@ -104,6 +112,7 @@ pub struct BatchDiffWorkspace {
 
     // View controls & filters
     pub diff_scope: DiffScope,
+    pub committed_view_mode: CommittedViewMode,
     pub diff_mode: DiffMode,
     pub dirty_only: bool,
     pub unreviewed_only: bool,
@@ -114,6 +123,7 @@ pub struct BatchDiffWorkspace {
     pub filter_query: String,
     pub closed_repos: HashSet<String>,
     pub closed_dirs: HashSet<(String, String)>,
+    pub closed_commits: HashSet<(String, String)>,
 
     // Popovers / panels & Launcher / Preferences state
     pub show_launcher: bool,
@@ -141,12 +151,13 @@ pub struct BatchDiffWorkspace {
     pub visible_files: Vec<ChangedFile>,
     pub sidebar_rows: Vec<SidebarRow>,
     pub selected_key: Option<FileKey>,
+    pub selected_commit_hash: Option<String>,
 
     // Active file diff & cache
     pub current_diff: Option<Arc<RenderedFileDiff>>,
     pub diff_loading: bool,
     pub context_lines: usize,
-    pub diff_cache: HashMap<(FileKey, DiffScope, usize), Arc<RenderedFileDiff>>,
+    pub diff_cache: HashMap<(FileKey, DiffScope, Option<String>, usize), Arc<RenderedFileDiff>>,
     pub active_hunk_cursor: usize,
     pub selected_line_no: Option<usize>,
     pub horiz_offset: f32,
@@ -382,6 +393,7 @@ impl BatchDiffWorkspace {
             is_scanning: true,
             fetching_repos: HashSet::new(),
             diff_scope: store.diff_scope,
+            committed_view_mode: store.committed_view_mode,
             diff_mode: store.diff_mode,
             dirty_only: store.dirty_only,
             unreviewed_only: false,
@@ -392,6 +404,7 @@ impl BatchDiffWorkspace {
             filter_query: String::new(),
             closed_repos: HashSet::new(),
             closed_dirs: HashSet::new(),
+            closed_commits: HashSet::new(),
             show_launcher: false,
             launcher_tab: LauncherTab::AutoMatch,
             launcher_query: String::new(),
@@ -415,6 +428,7 @@ impl BatchDiffWorkspace {
             visible_files: Vec::new(),
             sidebar_rows: Vec::new(),
             selected_key: None,
+            selected_commit_hash: None,
             current_diff: None,
             diff_loading: false,
             context_lines: 3,
@@ -627,19 +641,37 @@ impl BatchDiffWorkspace {
 
     pub fn selected_file(&self) -> Option<&ChangedFile> {
         let key = self.selected_key.as_ref()?;
-        self.visible_files.iter().find(|f| &f.key == key).or_else(|| {
-            self.active_batch().and_then(|b| {
-                b.repos
-                    .iter()
-                    .flat_map(|r| r.files.iter())
-                    .find(|f| &f.key == key)
+        self.visible_files
+            .iter()
+            .find(|f| &f.key == key && f.commit_hash == self.selected_commit_hash)
+            .or_else(|| self.visible_files.iter().find(|f| &f.key == key))
+            .or_else(|| {
+                self.active_batch().and_then(|b| {
+                    b.repos
+                        .iter()
+                        .flat_map(|r| r.files.iter())
+                        .find(|f| &f.key == key)
+                })
             })
+    }
+
+    pub fn selected_commit_entry(&self) -> Option<&CommitEntry> {
+        let sha = self.selected_commit_hash.as_deref()?;
+        let key = self.selected_key.as_ref()?;
+        self.active_batch().and_then(|b| {
+            b.repos
+                .iter()
+                .find(|r| r.repo_name == key.repo_name)
+                .and_then(|r| r.commits.iter().find(|c| c.hash == sha))
         })
     }
 
     pub fn selected_file_index(&self) -> Option<usize> {
         let key = self.selected_key.as_ref()?;
-        self.visible_files.iter().position(|f| &f.key == key)
+        self.visible_files
+            .iter()
+            .position(|f| &f.key == key && f.commit_hash == self.selected_commit_hash)
+            .or_else(|| self.visible_files.iter().position(|f| &f.key == key))
     }
 
     pub fn set_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -866,9 +898,11 @@ impl BatchDiffWorkspace {
         self.diff_cache.clear();
         self.current_diff = None;
         self.selected_key = None;
+        self.selected_commit_hash = None;
         self.context_lines = 3;
         self.selected_line_no = None;
         self.closed_dirs.clear();
+        self.closed_commits.clear();
 
         if let Some((batch_id, paths)) = self.active_batch().map(|b| {
             (
@@ -885,7 +919,7 @@ impl BatchDiffWorkspace {
 
         self.rebuild_sidebar_rows(cx);
         if let Some(first) = self.visible_files.first().cloned() {
-            self.select_file(first.key, false, cx);
+            self.select_file_with_commit(first.key, first.commit_hash, false, cx);
         }
         cx.notify();
     }
@@ -1025,7 +1059,7 @@ impl BatchDiffWorkspace {
                     }
                 }
                 this.diff_cache
-                    .retain(|(k, _, _), _| k.repo_name != repo_name);
+                    .retain(|(k, _, _, _), _| k.repo_name != repo_name);
                 let prev_key = this.selected_key.clone();
                 this.rebuild_sidebar_rows(cx);
 
@@ -1113,7 +1147,89 @@ impl BatchDiffWorkspace {
         let batch_id = batch.id.clone();
         let query = self.filter_query.trim().to_lowercase();
 
+        let show_commits_tree = self.diff_scope == DiffScope::Committed
+            && self.committed_view_mode == CommittedViewMode::Commits;
+
         for repo in &batch.repos {
+            if show_commits_tree {
+                let mut filtered_commits: Vec<(&CommitEntry, Vec<ChangedFile>)> = Vec::new();
+                for commit in &repo.commits {
+                    let commit_meta_matches = !query.is_empty()
+                        && (commit.short_hash.to_lowercase().contains(&query)
+                            || commit.subject.to_lowercase().contains(&query)
+                            || repo.repo_name.to_lowercase().contains(&query));
+                    let c_files: Vec<ChangedFile> = commit
+                        .files
+                        .iter()
+                        .filter(|f| {
+                            if self.unreviewed_only && self.store.is_reviewed(&batch_id, &f.key) {
+                                return false;
+                            }
+                            if !query.is_empty() && !commit_meta_matches {
+                                let hay =
+                                    format!("{}/{}", repo.repo_name, f.key.rel_path).to_lowercase();
+                                return hay.contains(&query);
+                            }
+                            true
+                        })
+                        .cloned()
+                        .collect();
+                    if !c_files.is_empty() {
+                        filtered_commits.push((commit, c_files));
+                    }
+                }
+
+                let repo_file_count = repo.files_in_scope(DiffScope::Committed);
+                let is_clean = filtered_commits.is_empty();
+                if is_clean && (!query.is_empty() || self.unreviewed_only || self.dirty_only) {
+                    continue;
+                }
+
+                self.total_matching_files += repo_file_count;
+                let collapsed = self.closed_repos.contains(&repo.repo_name);
+                let has_unstaged = repo.files.iter().any(|f| f.can_stage());
+                let has_staged = repo.files.iter().any(|f| f.can_unstage());
+
+                self.sidebar_rows.push(SidebarRow::RepoHeader {
+                    repo_name: repo.repo_name.clone(),
+                    repo_path: repo.path.clone(),
+                    branch: repo.branch.clone(),
+                    remote: repo.remote.clone(),
+                    file_count: repo_file_count,
+                    has_unstaged,
+                    has_staged,
+                    collapsed,
+                    is_clean,
+                    has_error: repo.error.is_some(),
+                });
+
+                if collapsed {
+                    continue;
+                }
+
+                for (commit, c_files) in filtered_commits {
+                    let commit_collapsed = self
+                        .closed_commits
+                        .contains(&(repo.repo_name.clone(), commit.hash.clone()));
+                    self.sidebar_rows.push(SidebarRow::CommitHeader {
+                        repo_name: repo.repo_name.clone(),
+                        hash: commit.hash.clone(),
+                        short_hash: commit.short_hash.clone(),
+                        subject: commit.subject.clone(),
+                        file_count: c_files.len(),
+                        collapsed: commit_collapsed,
+                    });
+                    if commit_collapsed {
+                        continue;
+                    }
+                    for file in c_files {
+                        self.visible_files.push(file.clone());
+                        self.sidebar_rows.push(SidebarRow::FileItem { file, depth: 1 });
+                    }
+                }
+                continue;
+            }
+
             let matching_files: Vec<ChangedFile> = repo
                 .files
                 .iter()
@@ -1175,10 +1291,24 @@ impl BatchDiffWorkspace {
     }
 
     pub fn select_file(&mut self, key: FileKey, scroll_sidebar: bool, cx: &mut Context<Self>) {
-        if self.selected_key.as_ref() == Some(&key) && self.current_diff.is_some() {
+        self.select_file_with_commit(key, None, scroll_sidebar, cx);
+    }
+
+    pub fn select_file_with_commit(
+        &mut self,
+        key: FileKey,
+        commit_hash: Option<String>,
+        scroll_sidebar: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_key.as_ref() == Some(&key)
+            && self.selected_commit_hash == commit_hash
+            && self.current_diff.is_some()
+        {
             return;
         }
         self.selected_key = Some(key.clone());
+        self.selected_commit_hash = commit_hash.clone();
         self.context_lines = 3;
         self.active_hunk_cursor = 0;
         self.selected_line_no = None;
@@ -1186,7 +1316,9 @@ impl BatchDiffWorkspace {
 
         if scroll_sidebar
             && let Some(row_idx) = self.sidebar_rows.iter().position(|r| match r {
-                SidebarRow::FileItem { file, .. } => file.key == key,
+                SidebarRow::FileItem { file, .. } => {
+                    file.key == key && file.commit_hash == commit_hash
+                }
                 _ => false,
             })
         {
@@ -1207,7 +1339,8 @@ impl BatchDiffWorkspace {
 
         let scope = self.diff_scope;
         let ctx_lines = self.context_lines;
-        let cache_key = (file.key.clone(), scope, ctx_lines);
+        let commit_hash = file.commit_hash.clone();
+        let cache_key = (file.key.clone(), scope, commit_hash.clone(), ctx_lines);
 
         if let Some(cached) = self.diff_cache.get(&cache_key).cloned() {
             self.current_diff = Some(cached);
@@ -1231,10 +1364,16 @@ impl BatchDiffWorkspace {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let key = (rendered.key.clone(), rendered.scope, rendered.context_lines);
+                let key = (
+                    rendered.key.clone(),
+                    rendered.scope,
+                    commit_hash.clone(),
+                    rendered.context_lines,
+                );
                 this.diff_cache.insert(key, rendered.clone());
 
                 if this.selected_key.as_ref() == Some(&rendered.key)
+                    && this.selected_commit_hash == commit_hash
                     && this.diff_scope == rendered.scope
                     && this.context_lines == rendered.context_lines
                 {
@@ -1258,8 +1397,8 @@ impl BatchDiffWorkspace {
             Some(cur) => ((cur as isize + delta).rem_euclid(len)) as usize,
             None => 0,
         };
-        let key = self.visible_files[next_idx].key.clone();
-        self.select_file(key, true, cx);
+        let target = self.visible_files[next_idx].clone();
+        self.select_file_with_commit(target.key, target.commit_hash, true, cx);
     }
 
     pub fn step_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1463,13 +1602,80 @@ impl BatchDiffWorkspace {
         self.store.save();
 
         let prev = self.selected_key.clone();
+        self.selected_commit_hash = None;
         self.rebuild_sidebar_rows(cx);
         if let Some(k) = prev
-            && self.visible_files.iter().any(|f| f.key == k)
+            && let Some(matched) = self.visible_files.iter().find(|f| f.key == k).cloned()
         {
-            self.load_selected_diff(cx);
+            self.select_file_with_commit(matched.key, matched.commit_hash, false, cx);
         } else if let Some(first) = self.visible_files.first().cloned() {
-            self.select_file(first.key, false, cx);
+            self.select_file_with_commit(first.key, first.commit_hash, false, cx);
+        } else {
+            self.selected_key = None;
+            self.selected_commit_hash = None;
+            self.current_diff = None;
+        }
+        cx.notify();
+    }
+
+    pub fn set_committed_view_mode(&mut self, mode: CommittedViewMode, cx: &mut Context<Self>) {
+        if self.committed_view_mode == mode {
+            return;
+        }
+        self.committed_view_mode = mode;
+        self.store.committed_view_mode = mode;
+        self.store.save();
+
+        let prev = self.selected_key.clone();
+        self.selected_commit_hash = None;
+        self.rebuild_sidebar_rows(cx);
+        if let Some(k) = prev
+            && let Some(matched) = self.visible_files.iter().find(|f| f.key == k).cloned()
+        {
+            self.select_file_with_commit(matched.key, matched.commit_hash, false, cx);
+        } else if let Some(first) = self.visible_files.first().cloned() {
+            self.select_file_with_commit(first.key, first.commit_hash, false, cx);
+        } else {
+            self.selected_key = None;
+            self.current_diff = None;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_commit_collapse(
+        &mut self,
+        repo_name: &str,
+        hash: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (repo_name.to_string(), hash.to_string());
+        if self.closed_commits.contains(&key) {
+            self.closed_commits.remove(&key);
+        } else {
+            self.closed_commits.insert(key);
+        }
+        self.rebuild_sidebar_rows(cx);
+        cx.notify();
+    }
+
+    pub fn jump_to_repo_committed(&mut self, repo_name: &str, cx: &mut Context<Self>) {
+        self.closed_repos.remove(repo_name);
+        self.closed_commits.retain(|(rn, _)| rn != repo_name);
+        self.diff_scope = DiffScope::Committed;
+        self.store.diff_scope = DiffScope::Committed;
+        self.store.save();
+        self.selected_commit_hash = None;
+        self.rebuild_sidebar_rows(cx);
+
+        if let Some(target) = self
+            .visible_files
+            .iter()
+            .find(|f| f.key.repo_name == repo_name)
+            .cloned()
+        {
+            self.select_file_with_commit(target.key, target.commit_hash, true, cx);
+        } else if let Some(first) = self.visible_files.first().cloned() {
+            self.select_file_with_commit(first.key, first.commit_hash, true, cx);
         } else {
             self.selected_key = None;
             self.current_diff = None;
@@ -1579,6 +1785,89 @@ impl BatchDiffWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.launch_in_configured_editor(repo_path, repo_name, cx);
+    }
+
+    pub fn remove_repo_from_active_group(
+        &mut self,
+        repo_name: String,
+        repo_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_idx) = self.active_batch_idx else {
+            return;
+        };
+        let Some(origin) = self.batches.get(active_idx).map(|b| b.origin.clone()) else {
+            return;
+        };
+        let canon = |p: &PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        let target_canon = canon(&repo_path);
+
+        let group_display = match origin {
+            BatchOrigin::CustomGroup { group_id } => {
+                let Some(mut group) = self
+                    .store
+                    .custom_groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let name = group.name.clone();
+                group
+                    .repo_paths
+                    .retain(|p| p != &repo_path && canon(p) != target_canon);
+                self.store.upsert_custom_group(group);
+                name
+            }
+            BatchOrigin::CliPaths => {
+                self.cli_paths
+                    .retain(|p| p != &repo_path && canon(p) != target_canon);
+                if is_zh() {
+                    "当前列表".to_string()
+                } else {
+                    "current list".to_string()
+                }
+            }
+            BatchOrigin::AutoIteration => return,
+        };
+
+        if let Some(batch) = self.batches.get_mut(active_idx) {
+            batch
+                .repos
+                .retain(|r| r.path != repo_path && canon(&r.path) != target_canon);
+            let remaining_paths: Vec<PathBuf> =
+                batch.repos.iter().map(|r| r.path.clone()).collect();
+            self.watcher = BatchWatcher::watch_paths(&remaining_paths).ok();
+        }
+
+        self.closed_repos.remove(&repo_name);
+        self.diff_cache
+            .retain(|(k, _, _, _), _| k.repo_name != repo_name);
+
+        let prev_key = self.selected_key.clone();
+        self.rebuild_sidebar_rows(cx);
+
+        if let Some(key) = prev_key
+            && self.visible_files.iter().any(|f| f.key == key)
+        {
+            // Keep existing selection intact
+        } else if let Some(first) = self.visible_files.first().cloned() {
+            self.select_file(first.key, false, cx);
+        } else {
+            self.selected_key = None;
+            self.current_diff = None;
+            self.selected_line_no = None;
+        }
+
+        self.set_toast(
+            if is_zh() {
+                format!("已从「{group_display}」移除 {repo_name}")
+            } else {
+                format!("Removed {repo_name} from \"{group_display}\"")
+            },
+            cx,
+        );
     }
 
     pub fn reveal_repo_in_finder(&mut self, repo_path: PathBuf, cx: &mut Context<Self>) {
@@ -1755,7 +2044,9 @@ impl BatchDiffWorkspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(file) = self.selected_file().cloned() {
-            if self.diff_scope != DiffScope::Staged && file.can_stage() {
+            if !matches!(self.diff_scope, DiffScope::Staged | DiffScope::Committed)
+                && file.can_stage()
+            {
                 self.stage_file_item(file, cx);
             }
         }
@@ -3071,8 +3362,19 @@ impl BatchDiffWorkspace {
             format!("Open in {editor_label}")
         };
 
+        let can_remove_from_group = self.active_batch().is_some_and(|b| {
+            matches!(
+                b.origin,
+                BatchOrigin::CustomGroup { .. } | BatchOrigin::CliPaths
+            )
+        });
+
         let menu_width = px(216.0);
-        let est_height = px(158.0);
+        let est_height = if can_remove_from_group {
+            px(194.0)
+        } else {
+            px(158.0)
+        };
         let win_w = window.bounds().size.width;
         let win_h = window.bounds().size.height;
         let left = pos
@@ -3089,6 +3391,8 @@ impl BatchDiffWorkspace {
         let rn_open = repo_name.clone();
         let rp_open = repo_path.clone();
         let rp_finder = repo_path.clone();
+        let rn_remove = repo_name.clone();
+        let rp_remove = repo_path.clone();
 
         div()
             .id("repo-context-menu-backdrop")
@@ -3291,7 +3595,52 @@ impl BatchDiffWorkspace {
                                     .text_color(Palette::text_dim()),
                             )
                             .child(t("Configure External Editor…")),
-                    ),
+                    )
+                    // 5. Remove repo from custom group (when active batch is a custom group / CLI list)
+                    .when(can_remove_from_group, |el| {
+                        el.child(
+                            div()
+                                .h(px(1.0))
+                                .my(px(2.0))
+                                .mx(px(6.0))
+                                .bg(Palette::border_subtle()),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-repo-remove-from-group")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::del_text())
+                                .hover(|s| s.bg(Palette::del_row_bg()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.repo_context_menu = None;
+                                    this.remove_repo_from_active_group(
+                                        rn_remove.clone(),
+                                        rp_remove.clone(),
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(13.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(Palette::del_text())
+                                        .child("−"),
+                                )
+                                .child(t("Remove from Group")),
+                        )
+                    }),
             )
     }
 

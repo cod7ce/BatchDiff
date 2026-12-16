@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::locale::Language;
 use crate::model::{
-    AutoMatchRule, CustomGroup, DiffMode, DiffScope, ExternalEditor, FileKey, ReviewComment,
-    TabSpec, default_auto_match_rules,
+    AutoMatchRule, CommittedViewMode, CustomGroup, DiffMode, DiffScope, ExternalEditor, FileKey,
+    ReviewComment, TabSpec, default_auto_match_rules,
 };
 use crate::workspace_theme::{ThemeMode, WorkspaceTheme};
 
@@ -21,6 +21,8 @@ pub struct AppStateStore {
     pub last_batch_id: Option<String>,
     pub diff_mode: DiffMode,
     pub diff_scope: DiffScope,
+    #[serde(default)]
+    pub committed_view_mode: CommittedViewMode,
     pub dirty_only: bool,
     pub sidebar_width: f32,
     pub reviewed_files: HashSet<String>,
@@ -53,6 +55,7 @@ impl Default for AppStateStore {
             last_batch_id: None,
             diff_mode: DiffMode::Split,
             diff_scope: DiffScope::Unstaged,
+            committed_view_mode: CommittedViewMode::Commits,
             dirty_only: true,
             sidebar_width: 268.0,
             reviewed_files: HashSet::new(),

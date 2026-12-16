@@ -142,21 +142,22 @@ impl ThemePalette {
             let editor = if glass {
                 mix_rgb(surface, panel, 0.45)
             } else {
-                solid
+                surface
             };
-            let sidebar = surface;
+            let sidebar = solid;
             let titlebar = if glass {
                 editor
             } else {
-                mix_rgb(solid, text, 0.03)
+                mix_rgb(editor, text, 0.02)
             };
-            let subbar = mix_rgb(surface, solid, 0.45);
+            let subbar = mix_rgb(surface, panel, 0.45);
             let statusbar = if glass {
                 editor
             } else {
-                mix_rgb(surface, solid, 0.35)
+                mix_rgb(surface, solid, 0.25)
             };
-            let input = mix_rgb(surface, text, 0.04);
+            let pill_track = mix_rgb(sidebar, panel, 0.42);
+            let input = mix_rgb(sidebar, panel, 0.35);
             let control = mix_rgb(solid, text, 0.08);
             let control_hover = mix_rgb(solid, text, 0.13);
             let seg_active = mix_rgb(solid, text, 0.12);
@@ -201,7 +202,7 @@ impl ThemePalette {
                 pill_track_bg: if glass {
                     hex_rgba(text, 12)
                 } else {
-                    hex_rgba(statusbar, 0xff)
+                    hex_rgba(pill_track, 0xff)
                 },
                 input_bg: if glass {
                     hex_rgba(text, 14)

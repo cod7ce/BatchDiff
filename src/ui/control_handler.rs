@@ -547,6 +547,7 @@ impl BatchDiffWorkspace {
             ControlCommand::GroupRemove {
                 group: group_query,
                 repos,
+                branch,
             } => {
                 let Some(existing) = find_group(&self.store.custom_groups, &group_query).cloned()
                 else {
@@ -556,31 +557,106 @@ impl BatchDiffWorkspace {
                     return;
                 };
 
+                // Snapshot known repo display names & branches from the loaded batch (if any)
+                let known_meta: Vec<(PathBuf, String, String)> = self
+                    .batches
+                    .iter()
+                    .find(|b| {
+                        matches!(&b.origin, BatchOrigin::CustomGroup { group_id } if group_id == &existing.id)
+                    })
+                    .map(|b| {
+                        b.repos
+                            .iter()
+                            .map(|r| (canonical_or_raw(&r.path), r.repo_name.clone(), r.branch.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
                 cx.spawn(async move |this, cx| {
-                    let (updated, batch, removed_count) = cx
+                    let (updated, batch, removed) = cx
                         .background_executor()
                         .spawn(async move {
-                            let targets: HashSet<PathBuf> = repos
-                                .iter()
-                                .map(|p| {
-                                    resolve_git_target(p)
-                                        .map(|(root, _)| canonical_or_raw(&root))
-                                        .unwrap_or_else(|_| canonical_or_raw(p))
-                                })
-                                .collect();
+                            let mut target_paths: HashSet<PathBuf> = HashSet::new();
+                            let mut target_names: Vec<String> = Vec::new();
+                            for raw in &repos {
+                                let p = Path::new(raw);
+                                if let Ok((root, _)) = resolve_git_target(p) {
+                                    target_paths.insert(canonical_or_raw(&root));
+                                } else {
+                                    let canon = canonical_or_raw(p);
+                                    if canon.exists() {
+                                        target_paths.insert(canon);
+                                    }
+                                    target_names.push(raw.trim().trim_end_matches('/').to_string());
+                                }
+                            }
+
+                            // If `--branch` was passed and the group batch wasn't loaded yet, inspect live branches.
+                            let mut branch_by_path: std::collections::HashMap<PathBuf, String> =
+                                known_meta
+                                    .iter()
+                                    .map(|(p, _, br)| (p.clone(), br.clone()))
+                                    .collect();
+                            let name_by_path: std::collections::HashMap<PathBuf, String> =
+                                known_meta
+                                    .into_iter()
+                                    .map(|(p, name, _)| (p, name))
+                                    .collect();
+
+                            if branch.is_some() {
+                                for p in &existing.repo_paths {
+                                    let canon = canonical_or_raw(p);
+                                    if !branch_by_path.contains_key(&canon) {
+                                        let inspected = build_group_batch(&CustomGroup {
+                                            id: existing.id.clone(),
+                                            name: existing.name.clone(),
+                                            base_dir: existing.base_dir.clone(),
+                                            repo_paths: vec![p.clone()],
+                                        });
+                                        if let Some(r) = inspected.repos.first() {
+                                            branch_by_path.insert(canon, r.branch.clone());
+                                        }
+                                    }
+                                }
+                            }
+
                             let mut updated = existing;
-                            let before = updated.repo_paths.len();
-                            updated
-                                .repo_paths
-                                .retain(|p| !targets.contains(&canonical_or_raw(p)));
-                            let removed_count = before.saturating_sub(updated.repo_paths.len());
+                            let mut removed: Vec<String> = Vec::new();
+                            updated.repo_paths.retain(|p| {
+                                let canon = canonical_or_raw(p);
+                                let path_match = target_paths.contains(&canon)
+                                    || target_paths.contains(p);
+                                let display_name = name_by_path.get(&canon).map(|s| s.as_str());
+                                let leaf_name = p.file_name().and_then(|s| s.to_str());
+                                let name_match = target_names.iter().any(|q| {
+                                    display_name.is_some_and(|dn| dn.eq_ignore_ascii_case(q))
+                                        || leaf_name.is_some_and(|ln| ln.eq_ignore_ascii_case(q))
+                                        || p.ends_with(q)
+                                        || canon.ends_with(q)
+                                        || p.to_string_lossy().eq_ignore_ascii_case(q)
+                                });
+                                let branch_match = branch.as_deref().is_some_and(|pat| {
+                                    branch_by_path
+                                        .get(&canon)
+                                        .is_some_and(|br| matches_exclude_pattern(br, pat))
+                                });
+
+                                if path_match || name_match || branch_match {
+                                    removed.push(p.display().to_string());
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
                             let batch = build_group_batch(&updated);
-                            (updated, batch, removed_count)
+                            (updated, batch, removed)
                         })
                         .await;
 
                     let _ = this.update(cx, |this, cx| {
                         let group_id = updated.id.clone();
+                        let group_name = updated.name.clone();
+                        let removed_count = removed.len();
                         this.store.upsert_custom_group(updated.clone());
 
                         let batch_pos = if let Some(pos) = this.batches.iter().position(|b| {
@@ -605,8 +681,20 @@ impl BatchDiffWorkspace {
                             cx.notify();
                         }
 
+                        if removed_count > 0 {
+                            this.set_toast(
+                                if is_zh() {
+                                    format!("已从「{group_name}」移除 {removed_count} 个仓库")
+                                } else {
+                                    format!("Removed {removed_count} repo(s) from \"{group_name}\"")
+                                },
+                                cx,
+                            );
+                        }
+
                         let mut summary = this.group_summary_json(&updated);
                         if let Some(obj) = summary.as_object_mut() {
+                            obj.insert("removed".into(), serde_json::json!(removed));
                             obj.insert("removed_count".into(), serde_json::json!(removed_count));
                         }
                         let _ = reply.send(Reply::success(summary));

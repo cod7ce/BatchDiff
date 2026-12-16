@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gpui::HighlightStyle;
 use serde::{Deserialize, Serialize};
 
-/// Scope filter for which working-tree / index changes to display.
+/// Scope filter for which working-tree / index / committed changes to display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DiffScope {
     /// Unstaged modifications + untracked files
@@ -12,7 +12,9 @@ pub enum DiffScope {
     Unstaged,
     /// Staged (index) changes ready to commit
     Staged,
-    /// Staged + unstaged + untracked changes against HEAD
+    /// Committed but unpushed changes (`@{u}..HEAD` or `merge-base..HEAD`)
+    Committed,
+    /// Full net changes not yet pushed (committed + staged + unstaged + untracked)
     All,
 }
 
@@ -21,9 +23,18 @@ impl DiffScope {
         match self {
             Self::Unstaged => "Unstaged",
             Self::Staged => "Staged",
+            Self::Committed => "Committed",
             Self::All => "All",
         }
     }
+}
+
+/// Sub-view inside `DiffScope::Committed`: inspect individual commits or merged PR-like files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CommittedViewMode {
+    #[default]
+    Commits,
+    Files,
 }
 
 /// Diff presentation layout mode.
@@ -87,16 +98,24 @@ pub struct ChangedFile {
     pub status: FileStatus,
     pub staged_status: Option<FileStatus>,
     pub unstaged_status: Option<FileStatus>,
+    pub committed_status: Option<FileStatus>,
     pub is_staged: bool,
     pub is_unstaged: bool,
     pub is_untracked: bool,
+    pub is_committed: bool,
     pub additions: usize,
     pub deletions: usize,
     pub staged_additions: usize,
     pub staged_deletions: usize,
+    pub committed_additions: usize,
+    pub committed_deletions: usize,
     pub head_additions: usize,
     pub head_deletions: usize,
     pub old_path: Option<String>,
+    /// Base ref/SHA for `DiffScope::Committed` (`base..HEAD`) and `DiffScope::All` (`base -> Working Tree`).
+    pub diff_base: Option<String>,
+    /// When set, this entry belongs to a specific unpushed commit (`git show <hash> -- <path>`).
+    pub commit_hash: Option<String>,
 }
 
 impl ChangedFile {
@@ -104,7 +123,10 @@ impl ChangedFile {
         match scope {
             DiffScope::Unstaged => self.is_unstaged || self.is_untracked,
             DiffScope::Staged => self.is_staged,
-            DiffScope::All => self.is_staged || self.is_unstaged || self.is_untracked,
+            DiffScope::Committed => self.is_committed,
+            DiffScope::All => {
+                self.is_staged || self.is_unstaged || self.is_untracked || self.is_committed
+            }
         }
     }
 
@@ -112,6 +134,7 @@ impl ChangedFile {
         match scope {
             DiffScope::Unstaged => (self.additions, self.deletions),
             DiffScope::Staged => (self.staged_additions, self.staged_deletions),
+            DiffScope::Committed => (self.committed_additions, self.committed_deletions),
             DiffScope::All => (self.head_additions, self.head_deletions),
         }
     }
@@ -120,17 +143,29 @@ impl ChangedFile {
         match scope {
             DiffScope::Unstaged => self.unstaged_status.unwrap_or(self.status),
             DiffScope::Staged => self.staged_status.unwrap_or(self.status),
+            DiffScope::Committed => self.committed_status.unwrap_or(self.status),
             DiffScope::All => self.status,
         }
     }
 
     pub fn can_stage(&self) -> bool {
-        self.is_unstaged || self.is_untracked
+        self.commit_hash.is_none() && (self.is_unstaged || self.is_untracked)
     }
 
     pub fn can_unstage(&self) -> bool {
-        self.is_staged
+        self.commit_hash.is_none() && self.is_staged
     }
+}
+
+/// An unpushed local commit (`base..HEAD`) inside a repository.
+#[derive(Debug, Clone)]
+pub struct CommitEntry {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub relative_time: String,
+    pub files: Vec<ChangedFile>,
 }
 
 /// Tracking relationship between a local repository branch and its configured upstream.
@@ -165,6 +200,10 @@ pub struct WorktreeRepo {
     pub path: PathBuf,
     pub branch: String,
     pub remote: BranchRemoteInfo,
+    /// Friendly baseline label shown in the diff subbar (e.g. `origin/master` or `origin/master (base)`).
+    pub committed_base_label: Option<String>,
+    /// Unpushed local commits (`committed_base..HEAD`), newest first.
+    pub commits: Vec<CommitEntry>,
     pub files: Vec<ChangedFile>,
     pub error: Option<String>,
 }
@@ -172,6 +211,10 @@ pub struct WorktreeRepo {
 impl WorktreeRepo {
     pub fn files_in_scope(&self, scope: DiffScope) -> usize {
         self.files.iter().filter(|f| f.matches_scope(scope)).count()
+    }
+
+    pub fn unpushed_commit_count(&self) -> usize {
+        self.commits.len()
     }
 }
 

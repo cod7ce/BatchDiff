@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::git::{run_git, split_rel_path};
-use crate::model::{BranchRemoteInfo, ChangedFile, FileKey, FileStatus, WorktreeRepo};
+use crate::model::{
+    BranchRemoteInfo, ChangedFile, CommitEntry, FileKey, FileStatus, WorktreeRepo,
+};
 
 const MAX_UNTRACKED_COUNT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_UNPUSHED_COMMITS: usize = 50;
 
 /// Inspect a single worktree repository: branch, status entries, and line stats.
 pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> WorktreeRepo {
@@ -23,6 +26,8 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
                 path,
                 branch: "?".to_string(),
                 remote: BranchRemoteInfo::default(),
+                committed_base_label: None,
+                commits: Vec::new(),
                 files: Vec::new(),
                 error: Some(if err.is_empty() {
                     "git status failed".to_string()
@@ -38,13 +43,15 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
                 path,
                 branch: "?".to_string(),
                 remote: BranchRemoteInfo::default(),
+                committed_base_label: None,
+                commits: Vec::new(),
                 files: Vec::new(),
                 error: Some(e.to_string()),
             };
         }
     };
 
-    let (branch, remote, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
+    let (branch, mut remote, mut files) = parse_porcelain_v2_z(&status_out, &repo_name, &path);
 
     // Fetch numstat for unstaged and staged diffs so each scope shows accurate +add -del badges.
     if !files.is_empty() {
@@ -95,6 +102,10 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
         }
     }
 
+    // Inspect committed-but-unpushed changes (`@{u}..HEAD` or `merge-base(origin/default, HEAD)..HEAD`).
+    let (committed_base_label, commits) =
+        inspect_unpushed_commits(&path, &repo_name, &branch, &mut remote, &mut files);
+
     // Sort files by directory then filename for clean tree grouping.
     files.sort_by(|a, b| {
         a.dir
@@ -108,9 +119,305 @@ pub fn inspect_repo(repo_name: String, worktree_name: String, path: PathBuf) -> 
         path,
         branch,
         remote,
+        committed_base_label,
+        commits,
         files,
         error: None,
     }
+}
+
+fn resolve_committed_base(
+    repo_path: &Path,
+    branch: &str,
+    remote: &BranchRemoteInfo,
+) -> Option<(String, String)> {
+    if let Some(ref upstream) = remote.upstream {
+        if remote.ahead > 0 {
+            return Some((upstream.clone(), upstream.clone()));
+        }
+        return None;
+    }
+
+    if !remote.is_unpublished(branch) {
+        return None;
+    }
+
+    let default_ref = detect_default_remote_ref(repo_path)?;
+    let mb_out = run_git(repo_path, &["merge-base", &default_ref, "HEAD"]).ok()?;
+    if !mb_out.status.success() {
+        return None;
+    }
+    let base_sha = String::from_utf8_lossy(&mb_out.stdout).trim().to_string();
+    if base_sha.is_empty() {
+        return None;
+    }
+
+    let range = format!("{base_sha}..HEAD");
+    let cnt_out = run_git(repo_path, &["rev-list", "--count", "--max-count=1", &range]).ok()?;
+    let cnt = String::from_utf8_lossy(&cnt_out.stdout)
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0);
+    if cnt == 0 {
+        return None;
+    }
+
+    Some((base_sha, format!("{default_ref} (base)")))
+}
+
+fn detect_default_remote_ref(repo_path: &Path) -> Option<String> {
+    if let Ok(out) = run_git(repo_path, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    for candidate in ["origin/main", "origin/master"] {
+        if let Ok(out) = run_git(repo_path, &["rev-parse", "--verify", "--quiet", candidate])
+            && out.status.success()
+        {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+fn inspect_unpushed_commits(
+    repo_path: &Path,
+    repo_name: &str,
+    branch: &str,
+    remote: &mut BranchRemoteInfo,
+    files: &mut Vec<ChangedFile>,
+) -> (Option<String>, Vec<CommitEntry>) {
+    let Some((base_ref, base_label)) = resolve_committed_base(repo_path, branch, remote) else {
+        return (None, Vec::new());
+    };
+
+    let range = format!("{base_ref}..HEAD");
+    let commits = load_commit_entries(repo_path, repo_name, &base_ref, &range);
+    if remote.upstream.is_none() && !commits.is_empty() {
+        remote.ahead = commits.len();
+    }
+
+    // Load merged `base_ref..HEAD` file statuses and numstats
+    let committed_entries = read_name_status(
+        repo_path,
+        &["diff", "--name-status", "-M", "-z", &range],
+    );
+    let committed_stats = read_numstat(repo_path, &["diff", "--numstat", "-M", "-z", &range]);
+
+    let mut index_by_path: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(ix, f)| (f.key.rel_path.clone(), ix))
+        .collect();
+
+    for (rel_path, status, old_path) in committed_entries {
+        let (ca, cd) = committed_stats.get(&rel_path).copied().unwrap_or((0, 0));
+        if let Some(&ix) = index_by_path.get(&rel_path) {
+            let f = &mut files[ix];
+            f.is_committed = true;
+            f.committed_status = Some(status);
+            f.committed_additions = ca;
+            f.committed_deletions = cd;
+            if f.old_path.is_none() {
+                f.old_path = old_path;
+            }
+            f.diff_base = Some(base_ref.clone());
+        } else {
+            let (dir, file_name) = split_rel_path(&rel_path);
+            let ix = files.len();
+            files.push(ChangedFile {
+                key: FileKey::new(repo_name, &rel_path),
+                repo_path: repo_path.to_path_buf(),
+                dir,
+                file_name,
+                status,
+                staged_status: None,
+                unstaged_status: None,
+                committed_status: Some(status),
+                is_staged: false,
+                is_unstaged: false,
+                is_untracked: false,
+                is_committed: true,
+                additions: 0,
+                deletions: 0,
+                staged_additions: 0,
+                staged_deletions: 0,
+                committed_additions: ca,
+                committed_deletions: cd,
+                head_additions: ca,
+                head_deletions: cd,
+                old_path,
+                diff_base: Some(base_ref.clone()),
+                commit_hash: None,
+            });
+            index_by_path.insert(rel_path, ix);
+        }
+    }
+
+    // Update `head_additions` / `head_deletions` & `diff_base` for DiffScope::All (`base -> Working Tree`)
+    let all_stats = read_numstat(repo_path, &["diff", &base_ref, "--numstat", "-M", "-z"]);
+    for file in files.iter_mut() {
+        file.diff_base = Some(base_ref.clone());
+        if !file.is_untracked {
+            if let Some(&(aa, ad)) = all_stats.get(&file.key.rel_path) {
+                file.head_additions = aa;
+                file.head_deletions = ad;
+            } else if file.is_committed && !file.is_staged && !file.is_unstaged {
+                file.head_additions = file.committed_additions;
+                file.head_deletions = file.committed_deletions;
+            }
+        }
+    }
+
+    (Some(base_label), commits)
+}
+
+fn load_commit_entries(
+    repo_path: &Path,
+    repo_name: &str,
+    base_ref: &str,
+    range: &str,
+) -> Vec<CommitEntry> {
+    let max_arg = format!("--max-count={MAX_UNPUSHED_COMMITS}");
+    let Ok(out) = run_git(
+        repo_path,
+        &[
+            "log",
+            &max_arg,
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar",
+            range,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut commits = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split('\x1f');
+        let Some(hash) = fields.next().map(str::to_string) else {
+            continue;
+        };
+        let Some(short_hash) = fields.next().map(str::to_string) else {
+            continue;
+        };
+        let subject = fields.next().unwrap_or("").to_string();
+        let author = fields.next().unwrap_or("").to_string();
+        let relative_time = fields.next().unwrap_or("").to_string();
+
+        let entries = read_name_status(
+            repo_path,
+            &["diff-tree", "--no-commit-id", "-r", "--root", "-M", "--name-status", "-z", &hash],
+        );
+        let stats = read_numstat(
+            repo_path,
+            &["diff-tree", "--no-commit-id", "-r", "--root", "-M", "--numstat", "-z", &hash],
+        );
+
+        let mut c_files: Vec<ChangedFile> = entries
+            .into_iter()
+            .map(|(rel_path, status, old_path)| {
+                let (add, del) = stats.get(&rel_path).copied().unwrap_or((0, 0));
+                let (dir, file_name) = split_rel_path(&rel_path);
+                ChangedFile {
+                    key: FileKey::new(repo_name, &rel_path),
+                    repo_path: repo_path.to_path_buf(),
+                    dir,
+                    file_name,
+                    status,
+                    staged_status: None,
+                    unstaged_status: None,
+                    committed_status: Some(status),
+                    is_staged: false,
+                    is_unstaged: false,
+                    is_untracked: false,
+                    is_committed: true,
+                    additions: 0,
+                    deletions: 0,
+                    staged_additions: 0,
+                    staged_deletions: 0,
+                    committed_additions: add,
+                    committed_deletions: del,
+                    head_additions: add,
+                    head_deletions: del,
+                    old_path,
+                    diff_base: Some(base_ref.to_string()),
+                    commit_hash: Some(hash.clone()),
+                }
+            })
+            .collect();
+
+        c_files.sort_by(|a, b| {
+            a.dir
+                .cmp(&b.dir)
+                .then_with(|| a.file_name.cmp(&b.file_name))
+        });
+
+        commits.push(CommitEntry {
+            hash,
+            short_hash,
+            subject,
+            author,
+            relative_time,
+            files: c_files,
+        });
+    }
+    commits
+}
+
+fn read_name_status(repo_path: &Path, args: &[&str]) -> Vec<(String, FileStatus, Option<String>)> {
+    let mut out_entries = Vec::new();
+    let Ok(out) = run_git(repo_path, args) else {
+        return out_entries;
+    };
+    if !out.status.success() {
+        return out_entries;
+    }
+
+    let mut parts = out.stdout.split(|&b| b == 0);
+    while let Some(code_b) = parts.next() {
+        if code_b.is_empty() {
+            continue;
+        }
+        let code = String::from_utf8_lossy(code_b);
+        let first = code.chars().next().unwrap_or('M');
+        match first {
+            'R' | 'C' => {
+                let Some(old_b) = parts.next() else { break };
+                let Some(new_b) = parts.next() else { break };
+                let old_p = String::from_utf8_lossy(old_b).to_string();
+                let new_p = String::from_utf8_lossy(new_b).to_string();
+                let st = if first == 'R' {
+                    FileStatus::Renamed
+                } else {
+                    FileStatus::Copied
+                };
+                out_entries.push((new_p, st, Some(old_p)));
+            }
+            _ => {
+                let Some(path_b) = parts.next() else { break };
+                let p = String::from_utf8_lossy(path_b).to_string();
+                let st = match first {
+                    'A' => FileStatus::Added,
+                    'D' => FileStatus::Deleted,
+                    'U' => FileStatus::Unmerged,
+                    _ => FileStatus::Modified,
+                };
+                out_entries.push((p, st, None));
+            }
+        }
+    }
+    out_entries
 }
 
 /// Fetch remote tracking refs for `repo_path` in non-interactive read-only mode
@@ -216,16 +523,22 @@ pub fn parse_porcelain_v2_z(
                 status: FileStatus::Unmerged,
                 staged_status: Some(FileStatus::Unmerged),
                 unstaged_status: Some(FileStatus::Unmerged),
+                committed_status: None,
                 is_staged: true,
                 is_unstaged: true,
                 is_untracked: false,
+                is_committed: false,
                 additions: 0,
                 deletions: 0,
                 staged_additions: 0,
                 staged_deletions: 0,
+                committed_additions: 0,
+                committed_deletions: 0,
                 head_additions: 0,
                 head_deletions: 0,
                 old_path: None,
+                diff_base: None,
+                commit_hash: None,
             });
         } else if let Some(path_str) = line.strip_prefix("? ") {
             let (dir, file_name) = split_rel_path(path_str);
@@ -237,16 +550,22 @@ pub fn parse_porcelain_v2_z(
                 status: FileStatus::Untracked,
                 staged_status: None,
                 unstaged_status: Some(FileStatus::Untracked),
+                committed_status: None,
                 is_staged: false,
                 is_unstaged: false,
                 is_untracked: true,
+                is_committed: false,
                 additions: 0,
                 deletions: 0,
                 staged_additions: 0,
                 staged_deletions: 0,
+                committed_additions: 0,
+                committed_deletions: 0,
                 head_additions: 0,
                 head_deletions: 0,
                 old_path: None,
+                diff_base: None,
+                commit_hash: None,
             });
         }
     }
@@ -299,16 +618,22 @@ fn push_tracked_entry(
         status,
         staged_status,
         unstaged_status,
+        committed_status: None,
         is_staged,
         is_unstaged,
         is_untracked: false,
+        is_committed: false,
         additions: 0,
         deletions: 0,
         staged_additions: 0,
         staged_deletions: 0,
+        committed_additions: 0,
+        committed_deletions: 0,
         head_additions: 0,
         head_deletions: 0,
         old_path,
+        diff_base: None,
+        commit_hash: None,
     });
 }
 
@@ -425,5 +750,93 @@ mod tests {
             parse_porcelain_v2_z(detached.as_bytes(), "ones-core-web", Path::new("/tmp"));
         assert!(!remote.is_unpublished(&branch));
         assert!(!remote.has_diff());
+    }
+
+    #[test]
+    fn inspects_unpushed_commits_and_full_all_scope_diffs() {
+        use crate::git::diff::load_file_diff;
+        use crate::model::DiffScope;
+
+        let root = std::env::temp_dir().join(format!(
+            "batchdiff-unpushed-test-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let bare = root.join("origin.git");
+        let work = root.join("ppm");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&work).unwrap();
+
+        let run = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        run(&bare, &["init", "--bare"]);
+        run(&work, &["init", "-b", "master"]);
+        run(&work, &["config", "user.email", "test@example.com"]);
+        run(&work, &["config", "user.name", "Tester"]);
+        fs::write(work.join("base.go"), "package main\nfunc a() {}\n").unwrap();
+        run(&work, &["add", "."]);
+        run(&work, &["commit", "-m", "initial"]);
+        run(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        run(&work, &["push", "-u", "origin", "master"]);
+
+        // Commit 1 (unpushed): modifies base.go and adds sync.go
+        fs::write(work.join("base.go"), "package main\nfunc a() { println(1) }\n").unwrap();
+        fs::write(work.join("sync.go"), "package main\nfunc sync() {}\n").unwrap();
+        run(&work, &["add", "."]);
+        run(&work, &["commit", "-m", "feat: add sync"]);
+
+        // Commit 2 (unpushed): adds extra.go
+        fs::write(work.join("extra.go"), "package main\nfunc extra() {}\n").unwrap();
+        run(&work, &["add", "."]);
+        run(&work, &["commit", "-m", "feat: add extra"]);
+
+        // Working tree unstaged change on a third file
+        fs::write(work.join("wip.go"), "package main\nfunc wip() {}\n").unwrap();
+
+        let repo = inspect_repo("ppm".into(), "ppm".into(), work.clone());
+        assert_eq!(repo.remote.ahead, 2);
+        assert_eq!(repo.commits.len(), 2);
+        assert_eq!(repo.commits[0].subject, "feat: add extra");
+        assert_eq!(repo.commits[1].subject, "feat: add sync");
+        assert_eq!(repo.commits[1].files.len(), 2);
+        assert_eq!(repo.files_in_scope(DiffScope::Committed), 3);
+        assert_eq!(repo.files_in_scope(DiffScope::Unstaged), 1);
+        assert_eq!(repo.files_in_scope(DiffScope::All), 4);
+
+        // Single-commit diff loads via commit_hash
+        let sync_in_c1 = repo.commits[1]
+            .files
+            .iter()
+            .find(|f| f.key.rel_path == "sync.go")
+            .unwrap();
+        let c1_diff = load_file_diff(sync_in_c1, DiffScope::Committed, 3);
+        assert!(!c1_diff.hunks.is_empty());
+
+        // Merged Committed diff loads base..HEAD
+        let sync_merged = repo
+            .files
+            .iter()
+            .find(|f| f.key.rel_path == "sync.go")
+            .unwrap();
+        let merged_diff = load_file_diff(sync_merged, DiffScope::Committed, 3);
+        assert!(!merged_diff.hunks.is_empty());
+
+        // Full All scope diff loads base..WorkingTree even for committed-only files
+        let all_diff = load_file_diff(sync_merged, DiffScope::All, 3);
+        assert!(!all_diff.hunks.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

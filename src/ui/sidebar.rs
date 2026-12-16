@@ -8,7 +8,7 @@ use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
 
 use crate::locale::{is_zh, t};
-use crate::model::{BranchRemoteInfo, DiffScope, FileStatus};
+use crate::model::{BranchRemoteInfo, CommittedViewMode, DiffScope, FileStatus};
 use crate::theme::Palette;
 use crate::ui::app_view::{BatchDiffWorkspace, SidebarRow};
 use crate::ui::file_icons::render_file_type_icon;
@@ -57,17 +57,20 @@ fn dir_dot_color(status: FileStatus) -> gpui::Hsla {
 
 fn render_remote_badge(
     ix: usize,
+    repo_name: &str,
     branch: &str,
     remote: &BranchRemoteInfo,
+    cx: &mut Context<BatchDiffWorkspace>,
 ) -> Option<AnyElement> {
     let up_name = remote.upstream.as_deref().unwrap_or("upstream");
     if remote.ahead > 0 && remote.behind > 0 {
         let a = remote.ahead;
         let b = remote.behind;
+        let rn_jump = repo_name.to_string();
         let tip = if is_zh() {
-            format!("{up_name} · 分叉：领先 {a} / 落后 {b}")
+            format!("{up_name} · 分叉：领先 {a} / 落后 {b}（点击查看待推送提交）")
         } else {
-            format!("{up_name} · Diverged: {a} ahead, {b} behind")
+            format!("{up_name} · Diverged: {a} ahead, {b} behind (click to view commits)")
         };
         return Some(
             div()
@@ -78,6 +81,7 @@ fn render_remote_badge(
                 .bg(Palette::remote_diverged_bg())
                 .border_1()
                 .border_color(Palette::remote_diverged_border())
+                .cursor_pointer()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -86,6 +90,12 @@ fn render_remote_badge(
                 .text_size(px(9.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.jump_to_repo_committed(&rn_jump, cx);
+                }))
                 .child(
                     div()
                         .text_color(Palette::remote_ahead_text())
@@ -102,10 +112,17 @@ fn render_remote_badge(
 
     if remote.ahead > 0 {
         let a = remote.ahead;
-        let tip = if is_zh() {
-            format!("{up_name} · 领先 {a} 个未推送提交")
+        let rn_jump = repo_name.to_string();
+        let tip = if remote.upstream.is_some() {
+            if is_zh() {
+                format!("{up_name} · 领先 {a} 个未推送提交（点击查看）")
+            } else {
+                format!("{up_name} · {a} unpushed commit(s) ahead (click to view)")
+            }
+        } else if is_zh() {
+            format!("本地分支 {branch} · 领先主干 {a} 个未推送提交（点击查看）")
         } else {
-            format!("{up_name} · {a} unpushed commit(s) ahead")
+            format!("Local branch {branch} · {a} unpushed commit(s) ahead of base (click to view)")
         };
         return Some(
             div()
@@ -116,12 +133,19 @@ fn render_remote_badge(
                 .bg(Palette::remote_ahead_bg())
                 .border_1()
                 .border_color(Palette::remote_ahead_border())
+                .cursor_pointer()
                 .flex_shrink_0()
                 .font_family("Menlo")
                 .text_size(px(9.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(Palette::remote_ahead_text())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.jump_to_repo_committed(&rn_jump, cx);
+                }))
                 .child(format!("↑{a}"))
                 .into_any_element(),
         );
@@ -218,6 +242,12 @@ impl BatchDiffWorkspace {
         let staged_cnt = batch
             .map(|b| b.file_count(DiffScope::Staged))
             .unwrap_or(0);
+        let committed_cnt = batch
+            .map(|b| b.file_count(DiffScope::Committed))
+            .unwrap_or(0);
+        let total_unpushed_commits: usize = batch
+            .map(|b| b.repos.iter().map(|r| r.unpushed_commit_count()).sum())
+            .unwrap_or(0);
         let all_cnt = batch.map(|b| b.file_count(DiffScope::All)).unwrap_or(0);
         let total_files = self.total_matching_files;
         let row_count = self.sidebar_rows.len();
@@ -285,7 +315,11 @@ impl BatchDiffWorkspace {
                                             .text_size(px(11.5))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(Palette::text_primary())
-                                            .child(t("Changed Files")),
+                                            .child(if self.diff_scope == DiffScope::Committed {
+                                            t("Unpushed Changes")
+                                        } else {
+                                            t("Changed Files")
+                                        }),
                                     )
                                     .child(
                                         div()
@@ -360,7 +394,7 @@ impl BatchDiffWorkspace {
                                     ),
                             ),
                     )
-                    // Row 2: Scope Segmented Control (Unstaged | Staged | All)
+                    // Row 2: Scope Segmented Control (Unstaged | Staged | Committed | All)
                     .child(
                         div()
                             .w_full()
@@ -380,6 +414,11 @@ impl BatchDiffWorkspace {
                             .child(self.render_sidebar_scope_btn(
                                 DiffScope::Staged,
                                 staged_cnt,
+                                cx,
+                            ))
+                            .child(self.render_sidebar_scope_btn(
+                                DiffScope::Committed,
+                                committed_cnt,
                                 cx,
                             ))
                             .child(self.render_sidebar_scope_btn(
@@ -433,90 +472,138 @@ impl BatchDiffWorkspace {
                                     .child("⌘K"),
                             ),
                     )
-                    // Row 4: Filter chips + Batch Stage/Unstage All
+                    // Row 4: Filter chips + Committed sub-mode or Batch Stage/Unstage All
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(self.render_chip(
-                                        "chip-dirty",
-                                        t("Dirty only"),
-                                        self.dirty_only,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.dirty_only = !this.dirty_only;
-                                            this.store.dirty_only = this.dirty_only;
-                                            this.store.save();
-                                            this.rebuild_sidebar_rows(cx);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(self.render_chip(
-                                        "chip-unrev",
-                                        t("Unreviewed"),
-                                        self.unreviewed_only,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.unreviewed_only = !this.unreviewed_only;
-                                            this.rebuild_sidebar_rows(cx);
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(3.0))
-                                    .when(
-                                        self.diff_scope == DiffScope::Unstaged && unstaged_cnt > 0,
-                                        |el| {
-                                            el.child(
-                                                div()
-                                                    .id("btn-stage-all-batch")
-                                                    .px(px(6.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(4.0))
-                                                    .cursor_pointer()
-                                                    .text_size(px(10.0))
-                                                    .text_color(Palette::add_text())
-                                                    .hover(|s| s.bg(Palette::add_row_bg()))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.stage_all_in_batch(cx);
-                                                    }))
-                                                    .child(t("Stage All")),
-                                            )
-                                        },
-                                    )
-                                    .when(
-                                        self.diff_scope == DiffScope::Staged && staged_cnt > 0,
-                                        |el| {
-                                            el.child(
-                                                div()
-                                                    .id("btn-unstage-all-batch")
-                                                    .px(px(6.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(4.0))
-                                                    .cursor_pointer()
-                                                    .text_size(px(10.0))
-                                                    .text_color(Palette::text_muted())
-                                                    .hover(|s| {
-                                                        s.bg(Palette::row_hover())
-                                                            .text_color(Palette::text_primary())
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.unstage_all_in_batch(cx);
-                                                    }))
-                                                    .child(t("Unstage All")),
-                                            )
-                                        },
-                                    ),
-                            ),
+                            .when(self.diff_scope == DiffScope::Committed, |el| {
+                                let commits_label = if is_zh() {
+                                    format!("按提交 ({total_unpushed_commits})")
+                                } else {
+                                    format!("Commits ({total_unpushed_commits})")
+                                };
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(self.render_chip_owned(
+                                            "chip-commit-mode-commits",
+                                            commits_label,
+                                            self.committed_view_mode == CommittedViewMode::Commits,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.set_committed_view_mode(
+                                                    CommittedViewMode::Commits,
+                                                    cx,
+                                                );
+                                            }),
+                                        ))
+                                        .child(self.render_chip(
+                                            "chip-commit-mode-files",
+                                            t("By Files"),
+                                            self.committed_view_mode == CommittedViewMode::Files,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.set_committed_view_mode(
+                                                    CommittedViewMode::Files,
+                                                    cx,
+                                                );
+                                            }),
+                                        )),
+                                )
+                                .child(self.render_chip(
+                                    "chip-unrev-committed",
+                                    t("Unreviewed"),
+                                    self.unreviewed_only,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.unreviewed_only = !this.unreviewed_only;
+                                        this.rebuild_sidebar_rows(cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(self.diff_scope != DiffScope::Committed, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(self.render_chip(
+                                            "chip-dirty",
+                                            t("Dirty only"),
+                                            self.dirty_only,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.dirty_only = !this.dirty_only;
+                                                this.store.dirty_only = this.dirty_only;
+                                                this.store.save();
+                                                this.rebuild_sidebar_rows(cx);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(self.render_chip(
+                                            "chip-unrev",
+                                            t("Unreviewed"),
+                                            self.unreviewed_only,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.unreviewed_only = !this.unreviewed_only;
+                                                this.rebuild_sidebar_rows(cx);
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(3.0))
+                                        .when(
+                                            self.diff_scope == DiffScope::Unstaged
+                                                && unstaged_cnt > 0,
+                                            |el| {
+                                                el.child(
+                                                    div()
+                                                        .id("btn-stage-all-batch")
+                                                        .px(px(6.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .text_size(px(10.0))
+                                                        .text_color(Palette::add_text())
+                                                        .hover(|s| s.bg(Palette::add_row_bg()))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.stage_all_in_batch(cx);
+                                                        }))
+                                                        .child(t("Stage All")),
+                                                )
+                                            },
+                                        )
+                                        .when(
+                                            self.diff_scope == DiffScope::Staged && staged_cnt > 0,
+                                            |el| {
+                                                el.child(
+                                                    div()
+                                                        .id("btn-unstage-all-batch")
+                                                        .px(px(6.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .text_size(px(10.0))
+                                                        .text_color(Palette::text_muted())
+                                                        .hover(|s| {
+                                                            s.bg(Palette::row_hover())
+                                                                .text_color(Palette::text_primary())
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.unstage_all_in_batch(cx);
+                                                        }))
+                                                        .child(t("Unstage All")),
+                                                )
+                                            },
+                                        ),
+                                )
+                            }),
                     ),
             )
             // Virtualized Multi-Repo File Tree (Option A aesthetic)
@@ -545,6 +632,9 @@ impl BatchDiffWorkspace {
                                             t("No unstaged changes in this batch.")
                                         }
                                         DiffScope::Staged => t("No staged changes in this batch."),
+                                        DiffScope::Committed => {
+                                            t("No unpushed commits in this batch.")
+                                        }
                                         DiffScope::All => t("No changes in this batch."),
                                     }
                                 }),
@@ -561,6 +651,7 @@ impl BatchDiffWorkspace {
                                         .map(|b| b.id.clone())
                                         .unwrap_or_default();
                                     let selected = this.selected_key.clone();
+                                    let selected_commit = this.selected_commit_hash.clone();
                                     let selected_dir: Option<(String, String)> =
                                         selected.as_ref().map(|k| {
                                             let (dir, _) = crate::git::split_rel_path(&k.rel_path);
@@ -594,7 +685,9 @@ impl BatchDiffWorkspace {
                                                     let remote_badge = if is_repo_fetching {
                                                         None
                                                     } else {
-                                                        render_remote_badge(ix, branch, remote)
+                                                        render_remote_badge(
+                                                            ix, repo_name, branch, remote, cx,
+                                                        )
                                                     };
                                                     let row_group = SharedString::from(format!(
                                                         "repo-row-{ix}"
@@ -829,6 +922,95 @@ impl BatchDiffWorkspace {
                                                         )
                                                         .into_any_element()
                                                 }
+                                                SidebarRow::CommitHeader {
+                                                    repo_name,
+                                                    hash,
+                                                    short_hash,
+                                                    subject,
+                                                    file_count,
+                                                    collapsed,
+                                                } => {
+                                                    let rn = repo_name.clone();
+                                                    let h_click = hash.clone();
+                                                    let is_active_commit =
+                                                        selected_commit.as_deref()
+                                                            == Some(hash.as_str());
+                                                    let tip = format!("{short_hash} · {subject}");
+
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "commit-hdr-{ix}"
+                                                        )))
+                                                        .w_full()
+                                                        .h(px(TREE_ROW_HEIGHT))
+                                                        .pl(px(TREE_BASE_INDENT + 4.0))
+                                                        .pr(px(8.0))
+                                                        .rounded(px(7.0))
+                                                        .cursor_pointer()
+                                                        .bg(if is_active_commit {
+                                                            Palette::remote_ahead_bg()
+                                                        } else {
+                                                            gpui::transparent_black()
+                                                        })
+                                                        .hover(|s| s.bg(Palette::row_hover()))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(5.0))
+                                                        .tooltip(move |window, cx| {
+                                                            Tooltip::new(tip.clone())
+                                                                .build(window, cx)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_commit_collapse(
+                                                                    &rn, &h_click, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(render_chevron(*collapsed))
+                                                        .child(
+                                                            div()
+                                                                .w(px(7.0))
+                                                                .h(px(7.0))
+                                                                .rounded_full()
+                                                                .border_1()
+                                                                .border_color(
+                                                                    Palette::remote_ahead_text(),
+                                                                )
+                                                                .flex_shrink_0(),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family("Menlo")
+                                                                .text_size(px(10.0))
+                                                                .font_weight(
+                                                                    gpui::FontWeight::SEMIBOLD,
+                                                                )
+                                                                .text_color(
+                                                                    Palette::remote_ahead_text(),
+                                                                )
+                                                                .flex_shrink_0()
+                                                                .child(short_hash.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_size(px(11.0))
+                                                                .text_color(Palette::text_body())
+                                                                .child(subject.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family("Menlo")
+                                                                .text_size(px(10.0))
+                                                                .text_color(Palette::text_dim())
+                                                                .flex_shrink_0()
+                                                                .child(file_count.to_string()),
+                                                        )
+                                                        .into_any_element()
+                                                }
                                                 SidebarRow::DirHeader {
                                                     repo_name,
                                                     display_name,
@@ -913,12 +1095,14 @@ impl BatchDiffWorkspace {
                                                         .into_any_element()
                                                 }
                                                 SidebarRow::FileItem { file, depth } => {
-                                                    let is_sel =
-                                                        selected.as_ref() == Some(&file.key);
+                                                    let is_sel = selected.as_ref()
+                                                        == Some(&file.key)
+                                                        && selected_commit == file.commit_hash;
                                                     let is_rev = this
                                                         .store
                                                         .is_reviewed(&batch_id, &file.key);
                                                     let active_guide = *depth > 0
+                                                        && file.commit_hash.is_none()
                                                         && selected_dir.as_ref().is_some_and(
                                                             |(s_repo, s_dir)| {
                                                                 s_repo == &file.key.repo_name
@@ -929,6 +1113,7 @@ impl BatchDiffWorkspace {
                                                         "file-row-grp-{ix}"
                                                     ));
                                                     let key_click = file.key.clone();
+                                                    let commit_click = file.commit_hash.clone();
                                                     let key_rev = file.key.clone();
                                                     let file_for_stage = file.clone();
                                                     let (add_cnt, del_cnt) =
@@ -997,8 +1182,9 @@ impl BatchDiffWorkspace {
                                                         .gap(px(7.0))
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
-                                                                this.select_file(
+                                                                this.select_file_with_commit(
                                                                     key_click.clone(),
+                                                                    commit_click.clone(),
                                                                     false,
                                                                     cx,
                                                                 );
@@ -1094,7 +1280,11 @@ impl BatchDiffWorkspace {
                                                                     el.opacity(0.45)
                                                                         .line_through()
                                                                 })
-                                                                .child(file.file_name.clone()),
+                                                                .child(if file.commit_hash.is_some() {
+                                                                    file.key.rel_path.clone()
+                                                                } else {
+                                                                    file.file_name.clone()
+                                                                }),
                                                         )
                                                         // Hover / Selected-only diff stats + quick Stage/Unstage
                                                         .child(
@@ -1271,10 +1461,11 @@ impl BatchDiffWorkspace {
     ) -> impl IntoElement {
         let active = self.diff_scope == scope;
         let show_count = scope != DiffScope::All;
+        let is_committed = scope == DiffScope::Committed;
         div()
             .id(SharedString::from(format!("sb-scope-{}", scope.label())))
             .h(px(20.0))
-            .px(px(4.0))
+            .px(px(3.0))
             .rounded(px(4.0))
             .cursor_pointer()
             .flex_1()
@@ -1283,21 +1474,31 @@ impl BatchDiffWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(3.0))
+            .gap(px(2.5))
             .whitespace_nowrap()
             .bg(if active {
-                Palette::seg_active_bg()
+                if is_committed {
+                    Palette::remote_ahead_bg()
+                } else {
+                    Palette::seg_active_bg()
+                }
             } else {
                 gpui::transparent_black()
             })
-            .text_size(px(10.5))
+            .text_size(px(10.0))
             .font_weight(if active {
                 gpui::FontWeight::SEMIBOLD
             } else {
                 gpui::FontWeight::NORMAL
             })
             .text_color(if active {
-                Palette::seg_active_text()
+                if is_committed {
+                    Palette::remote_ahead_text()
+                } else {
+                    Palette::seg_active_text()
+                }
+            } else if is_committed && count > 0 {
+                Palette::remote_ahead_text()
             } else {
                 Palette::text_muted()
             })
@@ -1316,9 +1517,13 @@ impl BatchDiffWorkspace {
             .when(show_count, |el| {
                 el.child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(px(9.0))
                         .text_color(if active {
-                            Palette::accent_text()
+                            if is_committed {
+                                Palette::remote_ahead_text()
+                            } else {
+                                Palette::accent_text()
+                            }
                         } else {
                             Palette::text_dim()
                         })
@@ -1331,6 +1536,16 @@ impl BatchDiffWorkspace {
         &self,
         id: &'static str,
         label: &'static str,
+        active: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
+        self.render_chip_owned(id, label.to_string(), active, on_click)
+    }
+
+    fn render_chip_owned(
+        &self,
+        id: &'static str,
+        label: String,
         active: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {

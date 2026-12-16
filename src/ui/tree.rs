@@ -183,16 +183,22 @@ mod tests {
             status: FileStatus::Modified,
             staged_status: None,
             unstaged_status: Some(FileStatus::Modified),
+            committed_status: None,
             is_staged: false,
             is_unstaged: true,
             is_untracked: false,
+            is_committed: false,
             additions: 1,
             deletions: 0,
             staged_additions: 0,
             staged_deletions: 0,
+            committed_additions: 0,
+            committed_deletions: 0,
             head_additions: 1,
             head_deletions: 0,
             old_path: None,
+            diff_base: None,
+            commit_hash: None,
         }
     }
 

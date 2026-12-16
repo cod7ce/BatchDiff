@@ -15,54 +15,97 @@ pub fn load_file_diff(file: &ChangedFile, scope: DiffScope, context_lines: usize
 
     let u_arg = format!("-U{context_lines}");
     let rel = file.key.rel_path.as_str();
+    let old_rel = file.old_path.as_deref();
 
-    let output = match scope {
-        DiffScope::Unstaged => {
-            if file.is_unstaged {
-                run_git(
-                    &file.repo_path,
-                    &["diff", &u_arg, "--no-color", "--no-ext-diff", "--", rel],
-                )
-            } else {
-                // Fallback if file only has staged changes
-                run_git(
-                    &file.repo_path,
-                    &[
-                        "diff",
-                        "--cached",
-                        &u_arg,
-                        "--no-color",
-                        "--no-ext-diff",
-                        "--",
-                        rel,
-                    ],
-                )
+    let output = if let Some(sha) = file.commit_hash.as_deref() {
+        let mut args = vec![
+            "show",
+            "--format=",
+            "--patch",
+            "-M",
+            &u_arg,
+            "--no-color",
+            "--no-ext-diff",
+            sha,
+            "--",
+        ];
+        if let Some(old) = old_rel {
+            args.push(old);
+        }
+        args.push(rel);
+        run_git(&file.repo_path, &args)
+    } else {
+        match scope {
+            DiffScope::Unstaged => {
+                if file.is_unstaged {
+                    run_git(
+                        &file.repo_path,
+                        &["diff", &u_arg, "--no-color", "--no-ext-diff", "--", rel],
+                    )
+                } else {
+                    // Fallback if file only has staged changes
+                    run_git(
+                        &file.repo_path,
+                        &[
+                            "diff",
+                            "--cached",
+                            &u_arg,
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--",
+                            rel,
+                        ],
+                    )
+                }
+            }
+            DiffScope::Staged => run_git(
+                &file.repo_path,
+                &[
+                    "diff",
+                    "--cached",
+                    &u_arg,
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--",
+                    rel,
+                ],
+            ),
+            DiffScope::Committed => {
+                let base = file.diff_base.as_deref().unwrap_or("HEAD~1");
+                let range = format!("{base}..HEAD");
+                let mut args = vec![
+                    "diff",
+                    "-M",
+                    &u_arg,
+                    "--no-color",
+                    "--no-ext-diff",
+                    &range,
+                    "--",
+                ];
+                if let Some(old) = old_rel {
+                    args.push(old);
+                }
+                args.push(rel);
+                run_git(&file.repo_path, &args)
+            }
+            DiffScope::All => {
+                let base = file.diff_base.as_deref().unwrap_or("HEAD");
+                let mut args = vec![
+                    "diff",
+                    base,
+                    "-M",
+                    &u_arg,
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--",
+                ];
+                if let Some(old) = old_rel {
+                    args.push(old);
+                }
+                args.push(rel);
+                run_git(&file.repo_path, &args)
             }
         }
-        DiffScope::Staged => run_git(
-            &file.repo_path,
-            &[
-                "diff",
-                "--cached",
-                &u_arg,
-                "--no-color",
-                "--no-ext-diff",
-                "--",
-                rel,
-            ],
-        ),
-        DiffScope::All => run_git(
-            &file.repo_path,
-            &[
-                "diff",
-                "HEAD",
-                &u_arg,
-                "--no-color",
-                "--no-ext-diff",
-                "--",
-                rel,
-            ],
-        ),
     };
 
     match output {

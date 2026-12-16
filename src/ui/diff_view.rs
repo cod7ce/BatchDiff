@@ -28,17 +28,21 @@ impl BatchDiffWorkspace {
             .map(|b| b.id.clone())
             .unwrap_or_default();
 
-        let branch_name = selected
+        let (branch_name, committed_base_label, ahead_count) = selected
             .as_ref()
             .and_then(|f| {
                 self.active_batch().and_then(|b| {
-                    b.repos
-                        .iter()
-                        .find(|r| r.repo_name == f.key.repo_name)
-                        .map(|r| r.branch.clone())
+                    b.repos.iter().find(|r| r.repo_name == f.key.repo_name).map(|r| {
+                        (
+                            r.branch.clone(),
+                            r.committed_base_label.clone(),
+                            r.remote.ahead,
+                        )
+                    })
                 })
             })
-            .unwrap_or_else(|| "HEAD".to_string());
+            .unwrap_or_else(|| ("HEAD".to_string(), None, 0));
+        let commit_entry = self.selected_commit_entry().cloned();
 
         let is_reviewed = selected
             .as_ref()
@@ -89,9 +93,50 @@ impl BatchDiffWorkspace {
             .overflow_hidden()
             // File Header Bar
             .child(self.render_file_header(selected.as_ref(), file_idx, file_total, is_reviewed, cx))
-            // Column Subbar (HEAD vs Working Tree + Hunk Stepper)
+            // Column Subbar (HEAD/Base vs Target + Hunk Stepper)
             .when(selected.is_some(), |el| {
-                el.child(self.render_diff_subbar(&branch_name, hunk_total, cx))
+                el.child(self.render_diff_subbar(
+                    &branch_name,
+                    committed_base_label.as_deref(),
+                    ahead_count,
+                    commit_entry.as_ref(),
+                    hunk_total,
+                    cx,
+                ))
+            })
+            // Optional Commit Metadata Banner when inspecting a specific commit
+            .when_some(commit_entry.as_ref(), |el, c| {
+                el.child(
+                    div()
+                        .min_h(px(28.0))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .bg(Palette::remote_ahead_bg())
+                        .border_b_1()
+                        .border_color(Palette::remote_ahead_border())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(Palette::text_primary())
+                                .child(c.subject.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family("Menlo")
+                                .text_size(px(10.0))
+                                .text_color(Palette::text_muted())
+                                .child(format!("{} · {}", c.author, c.relative_time)),
+                        ),
+                )
             })
             // Diff Body + Minimap
             .child(
@@ -247,7 +292,8 @@ impl BatchDiffWorkspace {
         let file_for_stage = file.clone();
         let file_for_unstage = file.clone();
         let (add_cnt, del_cnt) = file.stats_for_scope(self.diff_scope);
-        let show_stage = self.diff_scope != DiffScope::Staged && file.can_stage();
+        let show_stage = !matches!(self.diff_scope, DiffScope::Staged | DiffScope::Committed)
+            && file.can_stage();
         let show_unstage =
             matches!(self.diff_scope, DiffScope::Staged | DiffScope::All) && file.can_unstage();
 
@@ -575,6 +621,9 @@ impl BatchDiffWorkspace {
     fn render_diff_subbar(
         &self,
         branch: &str,
+        base_label: Option<&str>,
+        ahead_count: usize,
+        commit: Option<&crate::model::CommitEntry>,
         hunk_total: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -650,6 +699,85 @@ impl BatchDiffWorkspace {
                 .child(format!("↔ +{}px ×", self.horiz_offset as i32))
         });
 
+        let (left_label, right_label, unified_label, badge_text) = if let Some(c) = commit {
+            let short = c.short_hash.as_str();
+            (
+                format!("{short}~1"),
+                short.to_string(),
+                format!("{short}~1 → {short}"),
+                Some(short.to_string()),
+            )
+        } else {
+            match self.diff_scope {
+                DiffScope::Staged => (
+                    format!("HEAD ({branch})"),
+                    t("Staged (Index)").to_string(),
+                    if is_zh() {
+                        format!("HEAD ({branch}) → 暂存区")
+                    } else {
+                        format!("HEAD ({branch}) → Staged")
+                    },
+                    None,
+                ),
+                DiffScope::Committed => {
+                    let base = base_label.unwrap_or("origin");
+                    let head = format!("HEAD ({branch})");
+                    let badge = if ahead_count > 0 {
+                        Some(if is_zh() {
+                            format!("待推送 ↑{ahead_count}")
+                        } else {
+                            format!("Unpushed ↑{ahead_count}")
+                        })
+                    } else {
+                        None
+                    };
+                    (base.to_string(), head.clone(), format!("{base} → {head}"), badge)
+                }
+                DiffScope::All => {
+                    let wt = if is_zh() { "工作区" } else { "Working Tree" };
+                    if let Some(base) = base_label {
+                        (
+                            base.to_string(),
+                            wt.to_string(),
+                            format!("{base} → {wt}"),
+                            None,
+                        )
+                    } else {
+                        (
+                            format!("HEAD ({branch})"),
+                            wt.to_string(),
+                            format!("HEAD ({branch}) → {wt}"),
+                            None,
+                        )
+                    }
+                }
+                DiffScope::Unstaged => {
+                    let wt = if is_zh() { "工作区" } else { "Working Tree" };
+                    (
+                        format!("HEAD ({branch})"),
+                        wt.to_string(),
+                        format!("HEAD ({branch}) → {wt}"),
+                        None,
+                    )
+                }
+            }
+        };
+
+        let sha_pill = badge_text.map(|txt| {
+            div()
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(3.5))
+                .bg(Palette::remote_ahead_bg())
+                .border_1()
+                .border_color(Palette::remote_ahead_border())
+                .font_family("Menlo")
+                .text_size(px(9.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(Palette::remote_ahead_text())
+                .child(txt)
+        });
+
         match self.diff_mode {
             DiffMode::Split => div()
                 .h(px(25.0))
@@ -673,7 +801,7 @@ impl BatchDiffWorkspace {
                         .justify_between()
                         .text_size(px(10.5))
                         .text_color(Palette::text_muted())
-                        .child(format!("HEAD ({branch})"))
+                        .child(left_label)
                         .child(
                             div()
                                 .px(px(5.0))
@@ -702,11 +830,8 @@ impl BatchDiffWorkspace {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(if self.diff_scope == DiffScope::Staged {
-                                    t("Staged (Index)")
-                                } else {
-                                    t("Working Tree")
-                                })
+                                .children(sha_pill)
+                                .child(right_label)
                                 .children(horiz_pill),
                         )
                         .children(hunk_widget),
@@ -729,17 +854,8 @@ impl BatchDiffWorkspace {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(if self.diff_scope == DiffScope::Staged {
-                            if is_zh() {
-                                format!("HEAD ({branch}) → 暂存区")
-                            } else {
-                                format!("HEAD ({branch}) → Staged")
-                            }
-                        } else if is_zh() {
-                            format!("HEAD ({branch}) → 工作区")
-                        } else {
-                            format!("HEAD ({branch}) → Working Tree")
-                        })
+                        .children(sha_pill)
+                        .child(unified_label)
                         .children(horiz_pill),
                 )
                 .children(hunk_widget),

@@ -129,6 +129,7 @@ fn chinese(english: &str) -> Option<&'static str> {
         "Fetching remote…" => "正在拉取远端…",
         "Reveal in Finder" => "在 Finder 中显示",
         "Configure External Editor…" => "配置外部编辑器…",
+        "Remove from Group" => "从分组中移除",
         "Auto-Match" => "自动匹配",
         "Auto-Match Rules" => "自动匹配规则",
         "Define worktree scan structure with path variables" => {
@@ -201,10 +202,14 @@ fn chinese(english: &str) -> Option<&'static str> {
 
         // Sidebar
         "Changed Files" => "变更文件",
+        "Unpushed Changes" => "待推送变更",
         "Unstaged" => "未暂存",
         "Staged" => "已暂存",
+        "Committed" => "待推送",
         "Untracked" => "未跟踪",
         "All" => "全部",
+        "By Commits" => "按提交",
+        "By Files" => "按文件汇总",
         "Stage" => "暂存",
         "Unstage" => "取消暂存",
         "Stage All" => "全部暂存",
@@ -227,6 +232,7 @@ fn chinese(english: &str) -> Option<&'static str> {
         "All changed files in this batch are reviewed!" => "当前批次的变更文件已全部审阅！",
         "No unstaged changes in this batch." => "当前批次没有未暂存的变更。",
         "No staged changes in this batch." => "当前批次没有已暂存的变更。",
+        "No unpushed commits in this batch." => "当前批次没有待推送的本地提交。",
         "No changes in this batch." => "当前批次没有变更。",
 
         // Tab bar & Main chrome
