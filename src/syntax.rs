@@ -125,6 +125,7 @@ pub fn build_rendered_diff(
                 key,
                 scope,
                 context_lines,
+                raw_hunks: Vec::new(),
                 split_rows,
                 unified_rows,
                 split_hunk_indices,
@@ -201,12 +202,16 @@ pub fn build_rendered_diff(
                         kind: LineKind::Context,
                         line: left_line,
                         is_continuation: false,
+                        hunk_idx: hunk_index,
+                        raw_line_idx: i,
                     }),
                     right: Some(SplitCell {
                         line_no: lines[i].new_line.unwrap_or(0),
                         kind: LineKind::Context,
                         line: right_line.clone(),
                         is_continuation: false,
+                        hunk_idx: hunk_index,
+                        raw_line_idx: i,
                     }),
                 });
 
@@ -216,30 +221,34 @@ pub fn build_rendered_diff(
                     new_line: lines[i].new_line,
                     line: right_line,
                     is_continuation: false,
+                    hunk_idx: hunk_index,
+                    raw_line_idx: i,
                 });
                 i += 1;
                 continue;
             }
 
-            // Collect contiguous non-context lines (deletes followed by adds)
-            let mut dels: Vec<&RawDiffLine> = Vec::new();
-            let mut adds: Vec<&RawDiffLine> = Vec::new();
+            // Collect contiguous non-context lines (deletes followed by adds), keeping raw index
+            let mut dels: Vec<(usize, &RawDiffLine)> = Vec::new();
+            let mut adds: Vec<(usize, &RawDiffLine)> = Vec::new();
             while i < lines.len() && lines[i].kind != LineKind::Context {
                 match lines[i].kind {
-                    LineKind::Deleted => dels.push(&lines[i]),
-                    LineKind::Added => adds.push(&lines[i]),
+                    LineKind::Deleted => dels.push((i, &lines[i])),
+                    LineKind::Added => adds.push((i, &lines[i])),
                     LineKind::Context => unreachable!(),
                 }
                 i += 1;
             }
 
             let pair_count = dels.len().max(adds.len());
-            let mut rendered_dels: Vec<(usize, HighlightedLine)> = Vec::with_capacity(dels.len());
-            let mut rendered_adds: Vec<(usize, HighlightedLine)> = Vec::with_capacity(adds.len());
+            let mut rendered_dels: Vec<(usize, usize, HighlightedLine)> =
+                Vec::with_capacity(dels.len());
+            let mut rendered_adds: Vec<(usize, usize, HighlightedLine)> =
+                Vec::with_capacity(adds.len());
 
             for p in 0..pair_count {
                 match (dels.get(p), adds.get(p)) {
-                    (Some(d), Some(a)) => {
+                    (Some(&(d_raw_idx, d)), Some(&(a_raw_idx, a))) => {
                         let old_text = expand_tabs(&d.content);
                         let new_text = expand_tabs(&a.content);
                         let old_syn = highlight_syntax(&mut old_hl, &old_text, &b.syntax_set);
@@ -288,19 +297,23 @@ pub fn build_rendered_diff(
                                 kind: LineKind::Deleted,
                                 line: left_hl.clone(),
                                 is_continuation: false,
+                                hunk_idx: hunk_index,
+                                raw_line_idx: d_raw_idx,
                             }),
                             right: Some(SplitCell {
                                 line_no: a.new_line.unwrap_or(0),
                                 kind: LineKind::Added,
                                 line: right_hl.clone(),
                                 is_continuation: false,
+                                hunk_idx: hunk_index,
+                                raw_line_idx: a_raw_idx,
                             }),
                         });
 
-                        rendered_dels.push((d.old_line.unwrap_or(0), left_hl));
-                        rendered_adds.push((a.new_line.unwrap_or(0), right_hl));
+                        rendered_dels.push((d_raw_idx, d.old_line.unwrap_or(0), left_hl));
+                        rendered_adds.push((a_raw_idx, a.new_line.unwrap_or(0), right_hl));
                     }
-                    (Some(d), None) => {
+                    (Some(&(d_raw_idx, d)), None) => {
                         let old_text = expand_tabs(&d.content);
                         let old_syn = highlight_syntax(&mut old_hl, &old_text, &b.syntax_set);
                         let left_hl = finalize_line(
@@ -324,12 +337,14 @@ pub fn build_rendered_diff(
                                 kind: LineKind::Deleted,
                                 line: left_hl.clone(),
                                 is_continuation: false,
+                                hunk_idx: hunk_index,
+                                raw_line_idx: d_raw_idx,
                             }),
                             right: None,
                         });
-                        rendered_dels.push((d.old_line.unwrap_or(0), left_hl));
+                        rendered_dels.push((d_raw_idx, d.old_line.unwrap_or(0), left_hl));
                     }
-                    (None, Some(a)) => {
+                    (None, Some(&(a_raw_idx, a))) => {
                         let new_text = expand_tabs(&a.content);
                         let new_syn = highlight_syntax(&mut new_hl, &new_text, &b.syntax_set);
                         let right_hl = finalize_line(
@@ -354,16 +369,18 @@ pub fn build_rendered_diff(
                                 kind: LineKind::Added,
                                 line: right_hl.clone(),
                                 is_continuation: false,
+                                hunk_idx: hunk_index,
+                                raw_line_idx: a_raw_idx,
                             }),
                         });
-                        rendered_adds.push((a.new_line.unwrap_or(0), right_hl));
+                        rendered_adds.push((a_raw_idx, a.new_line.unwrap_or(0), right_hl));
                     }
                     (None, None) => {}
                 }
             }
 
             // Emit unified rows in canonical order: all deletes in block, then all adds.
-            for (ol, line) in rendered_dels {
+            for (raw_idx, ol, line) in rendered_dels {
                 let idx = unified_rows.len();
                 unified_marks.push(MinimapMark {
                     row_index: idx,
@@ -375,9 +392,11 @@ pub fn build_rendered_diff(
                     new_line: None,
                     line,
                     is_continuation: false,
+                    hunk_idx: hunk_index,
+                    raw_line_idx: raw_idx,
                 });
             }
-            for (nl, line) in rendered_adds {
+            for (raw_idx, nl, line) in rendered_adds {
                 let idx = unified_rows.len();
                 unified_marks.push(MinimapMark {
                     row_index: idx,
@@ -389,6 +408,8 @@ pub fn build_rendered_diff(
                     new_line: Some(nl),
                     line,
                     is_continuation: false,
+                    hunk_idx: hunk_index,
+                    raw_line_idx: raw_idx,
                 });
             }
         }
@@ -420,6 +441,7 @@ pub fn build_rendered_diff(
         key,
         scope,
         context_lines,
+        raw_hunks: raw.hunks,
         split_rows,
         unified_rows,
         split_hunk_indices,
@@ -714,6 +736,8 @@ impl WrappedDiffView {
                                         kind: c.kind,
                                         line: hl.clone(),
                                         is_continuation: k > 0,
+                                        hunk_idx: c.hunk_idx,
+                                        raw_line_idx: c.raw_line_idx,
                                     })
                                 });
                                 let r_cell = right.as_ref().and_then(|c| {
@@ -722,6 +746,8 @@ impl WrappedDiffView {
                                         kind: c.kind,
                                         line: hl.clone(),
                                         is_continuation: k > 0,
+                                        hunk_idx: c.hunk_idx,
+                                        raw_line_idx: c.raw_line_idx,
                                     })
                                 });
                                 split_rows.push(SplitRow::Pair {
@@ -765,6 +791,8 @@ impl WrappedDiffView {
                             old_line,
                             new_line,
                             line,
+                            hunk_idx,
+                            raw_line_idx,
                             ..
                         } => {
                             let chunks = wrap_highlighted_line(line, max_cols);
@@ -782,6 +810,8 @@ impl WrappedDiffView {
                                     new_line: *new_line,
                                     line: chunk,
                                     is_continuation: k > 0,
+                                    hunk_idx: *hunk_idx,
+                                    raw_line_idx: *raw_line_idx,
                                 });
                             }
                         }

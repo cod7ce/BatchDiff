@@ -118,7 +118,7 @@ impl ThemePalette {
         glass_pref: bool,
     ) -> Self {
         let dark = mode.is_dark(system_is_dark);
-        let glass = dark && glass_pref;
+        let glass = glass_pref;
         let WorkspaceColors {
             surface,
             panel,
@@ -129,14 +129,12 @@ impl ThemePalette {
         } = workspace_theme.colors(dark);
 
         if dark {
-            // Subtle frosted glass tuned for dense diff readability while keeping
-            // every nested UI control both clearly defined (crisp 1px glass borders
-            // + visible frosted fills) and genuinely translucent under GPUI's
-            // additive framebuffer alpha (`dst_a = min(1, bg_a + overlay_a)`):
-            // - sidebar_bg = 0.85 (217 / 0xd9) -> 38 units of alpha headroom
-            // - editor_bg / chrome = 0.89 (227 / 0xe3) -> 28 units of alpha headroom
-            const GLASS_OUTER_ALPHA: f32 = 0.85;
-            const GLASS_SHELL_ALPHA: f32 = 0.89;
+            // Refined frosted glass tuned for crisp code legibility and whisper-quiet
+            // dividers while keeping genuine macOS translucency:
+            // - sidebar_bg = 0.91 (232 / 0xe8)
+            // - editor_bg / chrome = 0.95 (242 / 0xf2)
+            const GLASS_OUTER_ALPHA: f32 = 0.91;
+            const GLASS_SHELL_ALPHA: f32 = 0.95;
 
             let editor = if glass {
                 mix_rgb(surface, panel, 0.45)
@@ -193,88 +191,88 @@ impl ThemePalette {
                 sidebar_bg: hex_rgba(sidebar, outer_a),
                 editor_bg: hex_rgba(editor, shell_a),
                 subbar_bg: if glass {
-                    hex_rgba(text, 8)
+                    hex_rgba(text, 6)
                 } else {
                     hex_rgba(subbar, 0xff)
                 },
                 statusbar_bg: hex_rgba(statusbar, shell_a),
                 pill_track_bg: if glass {
-                    hex_rgba(text, 12)
+                    hex_rgba(text, 10)
                 } else {
                     hex_rgba(pill_track, 0xff)
                 },
                 input_bg: if glass {
-                    hex_rgba(text, 14)
+                    hex_rgba(text, 11)
                 } else {
                     hex_rgba(input, 0xff)
                 },
                 control_bg: if glass {
-                    hex_rgba(frost, 18)
+                    hex_rgba(frost, 13)
                 } else {
                     hex_rgba(control, 0xff)
                 },
                 control_hover: if glass {
-                    hex_rgba(frost, 26)
+                    hex_rgba(frost, 22)
                 } else {
                     hex_rgba(control_hover, 0xff)
                 },
                 seg_active_bg: if glass {
-                    hex_rgba(accent, 25)
+                    hex_rgba(accent, 22)
                 } else {
                     hex_rgba(mix_rgb(seg_active, accent, 0.28), 0xff)
                 },
                 seg_active_border: if glass {
-                    hex_rgba(accent, 130)
+                    hex_rgba(accent, 92)
                 } else {
                     hex_rgba(mix_rgb(solid, accent, 0.52), 0xff)
                 },
                 seg_active_text: hex_rgba(mix_rgb(link, 0xffffff, 0.35), 0xff),
                 row_hover: if glass {
-                    hex_rgba(tint, 14)
+                    hex_rgba(tint, 13)
                 } else {
                     hex_rgba(row_hover, 0xff)
                 },
                 row_selected: if glass {
-                    hex_rgba(tint, 26)
+                    hex_rgba(tint, 24)
                 } else {
                     hex_rgba(row_selected, 0xff)
                 },
                 popover_bg: hex_rgba(popover, 0xff),
 
                 border: if glass {
-                    hex_rgba(text, 56)
+                    hex_rgba(text, 24)
                 } else {
                     hex_rgba(border, 0xff)
                 },
                 border_subtle: if glass {
-                    hex_rgba(text, 34)
+                    hex_rgba(text, 14)
                 } else {
                     hex_rgba(border_subtle, 0xff)
                 },
                 border_strong: if glass {
-                    hex_rgba(text, 82)
+                    hex_rgba(text, 40)
                 } else {
                     hex_rgba(border_strong, 0xff)
                 },
 
                 text_primary: hex_rgba(mix_rgb(text, 0xffffff, 0.25), 0xff),
                 text_body: hex_rgba(text, 0xff),
-                text_secondary: hex_rgba(mix_rgb(surface, text, 0.82), 0xff),
-                text_muted: hex_rgba(mix_rgb(surface, text, 0.62), 0xff),
-                text_dim: hex_rgba(mix_rgb(surface, text, 0.44), 0xff),
-                line_number: hex_rgba(mix_rgb(editor, text, 0.36), 0xff),
+                text_secondary: hex_rgba(mix_rgb(surface, text, 0.85), 0xff),
+                text_muted: hex_rgba(mix_rgb(surface, text, 0.68), 0xff),
+                text_dim: hex_rgba(mix_rgb(surface, text, 0.52), 0xff),
+                line_number: hex_rgba(mix_rgb(editor, text, 0.43), 0xff),
 
                 accent: hex_rgba(accent, 0xff),
-                accent_soft_bg: hex_rgba(accent, if glass { 20 } else { 0x24 }),
-                accent_soft_border: hex_rgba(accent, if glass { 56 } else { 0x52 }),
+                accent_soft_bg: hex_rgba(accent, if glass { 22 } else { 0x24 }),
+                accent_soft_border: hex_rgba(accent, if glass { 52 } else { 0x52 }),
                 accent_text: hex_rgba(link, 0xff),
                 chip_active_bg: if glass {
-                    hex_rgba(accent, 26)
+                    hex_rgba(accent, 24)
                 } else {
                     hex_rgba(mix_rgb(sidebar, accent, 0.22), 0xff)
                 },
                 chip_active_border: if glass {
-                    hex_rgba(accent, 125)
+                    hex_rgba(accent, 92)
                 } else {
                     hex_rgba(mix_rgb(sidebar, accent, 0.45), 0xff)
                 },
@@ -286,24 +284,24 @@ impl ThemePalette {
                 renamed_text: hex_rgba(link, 0xff),
 
                 add_row_bg: if glass {
-                    rgba(0x2ea04318).into()
+                    rgba(0x2ea04320).into()
                 } else {
                     rgba(0x2ea04326).into()
                 },
                 add_gutter_bg: if glass {
-                    rgba(0x2ea04322).into()
+                    rgba(0x2ea0432a).into()
                 } else {
                     rgba(0x2ea04335).into()
                 },
                 add_gutter_text: rgba(0x67bd79ff).into(),
 
                 del_row_bg: if glass {
-                    rgba(0xf8514916).into()
+                    rgba(0xf851491e).into()
                 } else {
                     rgba(0xf8514924).into()
                 },
                 del_gutter_bg: if glass {
-                    rgba(0xf8514920).into()
+                    rgba(0xf8514928).into()
                 } else {
                     rgba(0xf8514930).into()
                 },
@@ -368,6 +366,13 @@ impl ThemePalette {
                 remote_local_text: rgba(0xc4b5fdff).into(),
             }
         } else {
+            // Refined frosted light glass tuned for crisp dark-on-light code legibility
+            // with delicate ink hairline dividers:
+            // - sidebar_bg = 0.88 (224 / 0xe0)
+            // - editor_bg / chrome = 0.93 (237 / 0xed)
+            const LIGHT_GLASS_OUTER_ALPHA: f32 = 0.88;
+            const LIGHT_GLASS_SHELL_ALPHA: f32 = 0.93;
+
             let editor = solid;
             let sidebar = surface;
             let titlebar = mix_rgb(solid, surface, 0.45);
@@ -385,29 +390,92 @@ impl ThemePalette {
             let border_subtle = mix_rgb(surface, text, 0.09);
             let border_strong = mix_rgb(surface, text, 0.22);
 
+            let outer_a: u8 = if glass {
+                (LIGHT_GLASS_OUTER_ALPHA * 255.0).round() as u8
+            } else {
+                0xff
+            };
+            let shell_a: u8 = if glass {
+                (LIGHT_GLASS_SHELL_ALPHA * 255.0).round() as u8
+            } else {
+                0xff
+            };
+
             Self {
                 dark: false,
-                glass: false,
-                window_bg: hex_rgba(editor, 0xff),
-                titlebar_bg: hex_rgba(titlebar, 0xff),
-                sidebar_bg: hex_rgba(sidebar, 0xff),
-                editor_bg: hex_rgba(editor, 0xff),
-                subbar_bg: hex_rgba(subbar, 0xff),
-                statusbar_bg: hex_rgba(statusbar, 0xff),
-                pill_track_bg: hex_rgba(statusbar, 0xff),
-                input_bg: hex_rgba(input, 0xff),
-                control_bg: hex_rgba(control, 0xff),
-                control_hover: hex_rgba(control_hover, 0xff),
-                seg_active_bg: hex_rgba(mix_rgb(seg_active, accent, 0.14), 0xff),
-                seg_active_border: hex_rgba(mix_rgb(seg_active, accent, 0.46), 0xff),
+                glass,
+                window_bg: if glass {
+                    gpui::transparent_black()
+                } else {
+                    hex_rgba(editor, 0xff)
+                },
+                titlebar_bg: hex_rgba(titlebar, shell_a),
+                sidebar_bg: hex_rgba(sidebar, outer_a),
+                editor_bg: hex_rgba(editor, shell_a),
+                subbar_bg: if glass {
+                    hex_rgba(text, 8)
+                } else {
+                    hex_rgba(subbar, 0xff)
+                },
+                statusbar_bg: hex_rgba(statusbar, shell_a),
+                pill_track_bg: if glass {
+                    hex_rgba(text, 12)
+                } else {
+                    hex_rgba(statusbar, 0xff)
+                },
+                input_bg: if glass {
+                    hex_rgba(0xffffff, 180)
+                } else {
+                    hex_rgba(input, 0xff)
+                },
+                control_bg: if glass {
+                    hex_rgba(0xffffff, 140)
+                } else {
+                    hex_rgba(control, 0xff)
+                },
+                control_hover: if glass {
+                    hex_rgba(0xffffff, 204)
+                } else {
+                    hex_rgba(control_hover, 0xff)
+                },
+                seg_active_bg: if glass {
+                    hex_rgba(accent, 28)
+                } else {
+                    hex_rgba(mix_rgb(seg_active, accent, 0.14), 0xff)
+                },
+                seg_active_border: if glass {
+                    hex_rgba(accent, 96)
+                } else {
+                    hex_rgba(mix_rgb(seg_active, accent, 0.46), 0xff)
+                },
                 seg_active_text: hex_rgba(link, 0xff),
-                row_hover: hex_rgba(row_hover, 0xff),
-                row_selected: hex_rgba(row_selected, 0xff),
+                row_hover: if glass {
+                    hex_rgba(text, 11)
+                } else {
+                    hex_rgba(row_hover, 0xff)
+                },
+                row_selected: if glass {
+                    hex_rgba(accent, 30)
+                } else {
+                    hex_rgba(row_selected, 0xff)
+                },
                 popover_bg: hex_rgba(popover, 0xff),
 
-                border: hex_rgba(border, 0xff),
-                border_subtle: hex_rgba(border_subtle, 0xff),
-                border_strong: hex_rgba(border_strong, 0xff),
+                border: if glass {
+                    hex_rgba(text, 24)
+                } else {
+                    hex_rgba(border, 0xff)
+                },
+                border_subtle: if glass {
+                    hex_rgba(text, 14)
+                } else {
+                    hex_rgba(border_subtle, 0xff)
+                },
+                border_strong: if glass {
+                    hex_rgba(text, 40)
+                } else {
+                    hex_rgba(border_strong, 0xff)
+                },
 
                 text_primary: hex_rgba(mix_rgb(text, 0x000000, 0.35), 0xff),
                 text_body: hex_rgba(text, 0xff),
@@ -420,8 +488,16 @@ impl ThemePalette {
                 accent_soft_bg: hex_rgba(accent, 0x1c),
                 accent_soft_border: hex_rgba(accent, 0x45),
                 accent_text: hex_rgba(link, 0xff),
-                chip_active_bg: hex_rgba(mix_rgb(solid, accent, 0x14 as f32 / 255.0), 0xff),
-                chip_active_border: hex_rgba(mix_rgb(solid, accent, 0.42), 0xff),
+                chip_active_bg: if glass {
+                    hex_rgba(accent, 26)
+                } else {
+                    hex_rgba(mix_rgb(solid, accent, 0x14 as f32 / 255.0), 0xff)
+                },
+                chip_active_border: if glass {
+                    hex_rgba(accent, 96)
+                } else {
+                    hex_rgba(mix_rgb(solid, accent, 0.42), 0xff)
+                },
                 chip_active_text: hex_rgba(link, 0xff),
 
                 add_text: rgba(0x1a7f37ff).into(),
@@ -437,8 +513,16 @@ impl ThemePalette {
                 del_gutter_bg: rgba(0xcf222e2b).into(),
                 del_gutter_text: rgba(0xcf222eff).into(),
 
-                empty_cell_bg: hex_rgba(mix_rgb(editor, surface, 0.55), 0xff),
-                gutter_bg: hex_rgba(mix_rgb(editor, surface, 0.45), 0xff),
+                empty_cell_bg: if glass {
+                    hex_rgba(text, 10)
+                } else {
+                    hex_rgba(mix_rgb(editor, surface, 0.55), 0xff)
+                },
+                gutter_bg: if glass {
+                    hex_rgba(text, 7)
+                } else {
+                    hex_rgba(mix_rgb(editor, surface, 0.45), 0xff)
+                },
 
                 hunk_bg: hex_rgba(accent, 0x16),
                 hunk_border: hex_rgba(accent, 0x36),
@@ -448,7 +532,11 @@ impl ThemePalette {
                 reviewed_border: rgba(0x1a7f3766).into(),
                 reviewed_dot_border: rgba(0x1a7f37ff).into(),
 
-                minimap_bg: hex_rgba(statusbar, 0xff),
+                minimap_bg: if glass {
+                    hex_rgba(text, 6)
+                } else {
+                    hex_rgba(statusbar, 0xff)
+                },
                 minimap_viewport: rgba(0x00000012).into(),
                 minimap_viewport_border: rgba(0x00000024).into(),
                 minimap_add: rgba(0x2da44eff).into(),
@@ -595,26 +683,34 @@ mod tests {
         let glass = ThemePalette::from_appearance(ThemeMode::Dark, WorkspaceTheme::Default, true, true);
         assert!(glass.glass);
         assert_eq!(glass.window_bg.a, 0.0);
-        // Subtle frosted sidebar alpha = 0.85 (217 / 255)
-        assert!((glass.sidebar_bg.a - (217.0 / 255.0)).abs() < 1e-4);
-        // Subtle frosted diff pane alpha = 0.89 (227 / 255)
-        assert!((glass.editor_bg.a - (227.0 / 255.0)).abs() < 1e-4);
-        assert!((glass.titlebar_bg.a - (227.0 / 255.0)).abs() < 1e-4);
-        assert!((glass.statusbar_bg.a - (227.0 / 255.0)).abs() < 1e-4);
-        // Stacked controls over sidebar & titlebar stay translucent (< 1.0) while borders remain crisp
-        assert!(glass.sidebar_bg.a + glass.pill_track_bg.a + glass.seg_active_bg.a < 1.0);
-        assert!(glass.sidebar_bg.a + glass.input_bg.a < 0.95);
-        assert!(glass.titlebar_bg.a + glass.control_bg.a < 0.99);
-        assert!(glass.border.a >= 0.20);
+        // Refined frosted sidebar alpha = 0.91 (232 / 255)
+        assert!((glass.sidebar_bg.a - (232.0 / 255.0)).abs() < 1e-4);
+        // Refined frosted diff pane alpha = 0.95 (242 / 255)
+        assert!((glass.editor_bg.a - (242.0 / 255.0)).abs() < 1e-4);
+        assert!((glass.titlebar_bg.a - (242.0 / 255.0)).abs() < 1e-4);
+        assert!((glass.statusbar_bg.a - (242.0 / 255.0)).abs() < 1e-4);
+        // Subtle hairline glass borders (soft, non-harsh) and translucent controls
+        assert!(glass.border.a >= 0.08 && glass.border.a <= 0.14);
+        assert!(glass.border_subtle.a < glass.border.a);
+        assert!(glass.border_strong.a > glass.border.a && glass.border_strong.a <= 0.20);
 
         let solid = ThemePalette::from_appearance(ThemeMode::Dark, WorkspaceTheme::Default, true, false);
         assert!(!solid.glass);
         assert_eq!(solid.sidebar_bg.a, 1.0);
         assert_eq!(solid.editor_bg.a, 1.0);
 
-        let light = ThemePalette::from_appearance(ThemeMode::Light, WorkspaceTheme::Default, false, true);
-        assert!(!light.glass);
-        assert_eq!(light.sidebar_bg.a, 1.0);
-        assert_eq!(light.editor_bg.a, 1.0);
+        let light_glass =
+            ThemePalette::from_appearance(ThemeMode::Light, WorkspaceTheme::Default, false, true);
+        assert!(light_glass.glass);
+        assert_eq!(light_glass.window_bg.a, 0.0);
+        assert!((light_glass.sidebar_bg.a - (224.0 / 255.0)).abs() < 1e-4);
+        assert!((light_glass.editor_bg.a - (237.0 / 255.0)).abs() < 1e-4);
+        assert!(light_glass.border.a >= 0.08 && light_glass.border.a <= 0.14);
+
+        let light_solid =
+            ThemePalette::from_appearance(ThemeMode::Light, WorkspaceTheme::Default, false, false);
+        assert!(!light_solid.glass);
+        assert_eq!(light_solid.sidebar_bg.a, 1.0);
+        assert_eq!(light_solid.editor_bg.a, 1.0);
     }
 }

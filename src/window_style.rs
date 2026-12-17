@@ -1,6 +1,6 @@
 use gpui::{Window, WindowBackgroundAppearance};
 
-const WORKSPACE_BLUR_RADIUS: u32 = 60;
+const WORKSPACE_BLUR_RADIUS: u32 = 80;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {

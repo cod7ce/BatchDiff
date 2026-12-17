@@ -439,7 +439,7 @@ typedef void *(*BDMainConnectionFn)(void);
 typedef int32_t (*BDSetBlurRadiusFn)(void *, NSInteger, int64_t);
 
 int32_t bd_window_set_blur_radius(void *ns_view_ptr, uint32_t radius) {
-    if (!NSThread.isMainThread || ns_view_ptr == NULL || radius > 64) {
+    if (!NSThread.isMainThread || ns_view_ptr == NULL || radius > 128) {
         return -1;
     }
     NSView *view = (__bridge NSView *)ns_view_ptr;

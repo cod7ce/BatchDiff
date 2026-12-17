@@ -211,6 +211,7 @@ fn load_untracked_file(full_path: &Path) -> RawFileDiff {
             old_line: None,
             new_line: Some(idx + 1),
             content: line.trim_end_matches('\r').to_string(),
+            no_newline: false,
         });
     }
 
@@ -233,6 +234,7 @@ fn load_untracked_file(full_path: &Path) -> RawFileDiff {
             header,
             old_start: 0,
             old_count: 0,
+            new_start: 1,
             lines,
         }]
     };
@@ -279,6 +281,7 @@ pub fn parse_unified_diff(text: &str) -> RawFileDiff {
                     header: line.to_string(),
                     old_start: os,
                     old_count: oc,
+                    new_start: ns,
                     lines: Vec::new(),
                 });
             }
@@ -300,6 +303,7 @@ pub fn parse_unified_diff(text: &str) -> RawFileDiff {
                 old_line: None,
                 new_line: Some(new_ln),
                 content: content.to_string(),
+                no_newline: false,
             });
             new_ln += 1;
             additions += 1;
@@ -310,6 +314,7 @@ pub fn parse_unified_diff(text: &str) -> RawFileDiff {
                 old_line: Some(old_ln),
                 new_line: None,
                 content: content.to_string(),
+                no_newline: false,
             });
             old_ln += 1;
             deletions += 1;
@@ -320,12 +325,15 @@ pub fn parse_unified_diff(text: &str) -> RawFileDiff {
                 old_line: Some(old_ln),
                 new_line: Some(new_ln),
                 content: content.to_string(),
+                no_newline: false,
             });
             old_ln += 1;
             new_ln += 1;
             total_emitted += 1;
         } else if line.starts_with('\\') {
-            // "\ No newline at end of file" — skip quietly
+            if let Some(last) = hunk.lines.last_mut() {
+                last.no_newline = true;
+            }
         } else if line.starts_with("diff --git ") {
             break;
         }

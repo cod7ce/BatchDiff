@@ -737,11 +737,7 @@ impl BatchDiffWorkspace {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(Palette::text_muted())
-                                    .child(if is_dark {
-                                        t("Native window blur in dark mode.")
-                                    } else {
-                                        t("Dark mode only; preference kept.")
-                                    }),
+                                    .child(t("Native frosted window blur for dark and light modes.")),
                             ),
                     )
                     .child(
@@ -755,10 +751,8 @@ impl BatchDiffWorkspace {
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .bg(if self.glass && is_dark {
+                            .bg(if self.glass {
                                 Palette::accent()
-                            } else if self.glass {
-                                Palette::accent_soft_border()
                             } else {
                                 Palette::control_bg()
                             })

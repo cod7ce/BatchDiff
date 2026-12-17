@@ -22,13 +22,16 @@ use crate::git::discovery::{
     RulePreviewResult, build_custom_batch, build_group_batch, discover_batches_from_rules,
     parse_exclude_list, preview_rule_matches, refresh_batch, shorten_home,
 };
-use crate::git::stage::{stage_file, stage_repo, unstage_file, unstage_repo};
+use crate::git::stage::{
+    DiscardTargetFile, discard_files, discard_hunk_or_lines, stage_file, stage_hunk_or_lines,
+    stage_paths, stage_repo, unstage_file, unstage_hunk_or_lines, unstage_paths, unstage_repo,
+};
 use crate::git::status::{fetch_repo, inspect_repo};
 use crate::locale::{self, Language, is_zh, t};
 use crate::model::{
     BatchOrigin, BranchRemoteInfo, ChangedFile, CommitEntry, CommittedViewMode, CustomGroup,
-    DiffMode, DiffScope, ExternalEditor, FileKey, FileStatus, RenderedFileDiff, ReviewComment,
-    ScannedRepoCandidate, TabSpec, WorktreeBatch,
+    DiffMode, DiffScope, ExternalEditor, FileKey, FileStatus, LineKind, RawHunk,
+    RenderedFileDiff, ReviewComment, ScannedRepoCandidate, TabSpec, WorktreeBatch,
 };
 use crate::state::AppStateStore;
 use crate::syntax::{WrappedDiffView, build_rendered_diff};
@@ -46,6 +49,40 @@ use crate::ui::{
 use crate::updates::Updater;
 use crate::watcher::BatchWatcher;
 use crate::workspace_theme::{ThemeMode, WorkspaceTheme};
+
+#[derive(Debug, Clone)]
+pub struct DiffContextMenuState {
+    pub hunk_idx: usize,
+    pub target_lines: Vec<usize>,
+    pub pos: Point<Pixels>,
+}
+
+#[derive(Debug, Clone)]
+pub enum DiscardConfirmAction {
+    DiffHunk {
+        repo_path: PathBuf,
+        rel_path: String,
+        hunk: RawHunk,
+        selected_lines: Option<HashSet<usize>>,
+    },
+    Files {
+        repo_path: PathBuf,
+        files: Vec<DiscardTargetFile>,
+        reset_staged: bool,
+        single_untracked: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscardConfirmDialog {
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// `(status_tag, rel_path, additions, deletions, is_untracked)`
+    pub preview_files: Vec<(String, String, usize, usize, bool)>,
+    pub untracked_count: usize,
+    pub include_untracked: bool,
+    pub action: DiscardConfirmAction,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LauncherTab {
@@ -135,7 +172,10 @@ pub struct BatchDiffWorkspace {
     pub launcher_query: String,
     pub tab_context_menu: Option<(usize, Point<Pixels>)>,
     pub repo_context_menu: Option<(String, PathBuf, Point<Pixels>)>,
+    pub dir_context_menu: Option<(String, String, Point<Pixels>)>,
     pub file_context_menu: Option<(ChangedFile, Point<Pixels>)>,
+    pub diff_context_menu: Option<DiffContextMenuState>,
+    pub discard_confirm: Option<DiscardConfirmDialog>,
     pub show_shortcuts_popover: bool,
     pub show_view_options_popover: bool,
     pub show_preferences: bool,
@@ -170,6 +210,8 @@ pub struct BatchDiffWorkspace {
     pub active_hunk_cursor: usize,
     pub hunk_focus_active: bool,
     pub selected_line_no: Option<usize>,
+    pub selected_diff_lines: HashSet<(usize, usize)>,
+    pub diff_selection_anchor: Option<(usize, usize)>,
     pub horiz_offset: f32,
 
     // Scroll handles & minimap / horizontal scrollbar interaction
@@ -423,7 +465,10 @@ impl BatchDiffWorkspace {
             launcher_query: String::new(),
             tab_context_menu: None,
             repo_context_menu: None,
+            dir_context_menu: None,
             file_context_menu: None,
+            diff_context_menu: None,
+            discard_confirm: None,
             show_shortcuts_popover: false,
             show_view_options_popover: false,
             show_preferences: false,
@@ -453,6 +498,8 @@ impl BatchDiffWorkspace {
             active_hunk_cursor: 0,
             hunk_focus_active: false,
             selected_line_no: None,
+            selected_diff_lines: HashSet::new(),
+            diff_selection_anchor: None,
             horiz_offset: 0.0,
             sidebar_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
@@ -1323,6 +1370,9 @@ impl BatchDiffWorkspace {
         self.active_hunk_cursor = 0;
         self.hunk_focus_active = false;
         self.selected_line_no = None;
+        self.selected_diff_lines.clear();
+        self.diff_selection_anchor = None;
+        self.diff_context_menu = None;
         self.horiz_offset = 0.0;
 
         if scroll_sidebar
@@ -1538,6 +1588,10 @@ impl BatchDiffWorkspace {
                     *slot = refreshed;
                 }
                 this.diff_cache.clear();
+                this.wrapped_cache = None;
+                this.selected_diff_lines.clear();
+                this.diff_selection_anchor = None;
+                this.diff_context_menu = None;
                 this.rebuild_sidebar_rows(cx);
 
                 if let Some(ref key) = prev_key
@@ -1563,6 +1617,586 @@ impl BatchDiffWorkspace {
         });
 
         self._scan_task = Some(task);
+    }
+
+    pub fn dismiss_context_menus(&mut self) {
+        self.tab_context_menu = None;
+        self.repo_context_menu = None;
+        self.dir_context_menu = None;
+        self.file_context_menu = None;
+        self.diff_context_menu = None;
+        self.show_shortcuts_popover = false;
+        self.show_view_options_popover = false;
+    }
+
+    pub fn can_partial_patch_active_diff(&self) -> Option<DiffScope> {
+        let file = self.selected_file()?;
+        if file.is_untracked || file.commit_hash.is_some() {
+            return None;
+        }
+        let diff = self.current_diff.as_ref()?;
+        if diff.raw_hunks.is_empty() {
+            return None;
+        }
+        match self.diff_scope {
+            DiffScope::Unstaged if file.is_unstaged => Some(DiffScope::Unstaged),
+            DiffScope::Staged if file.is_staged => Some(DiffScope::Staged),
+            DiffScope::All if file.is_unstaged && !file.is_staged => Some(DiffScope::Unstaged),
+            DiffScope::All if file.is_staged && !file.is_unstaged => Some(DiffScope::Staged),
+            _ => None,
+        }
+    }
+
+    pub fn handle_diff_line_click(
+        &mut self,
+        hunk_idx: usize,
+        raw_line_idx: usize,
+        kind: LineKind,
+        line_no: Option<usize>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_line_no = line_no;
+        self.dismiss_context_menus();
+        if kind == LineKind::Context || self.can_partial_patch_active_diff().is_none() {
+            self.selected_diff_lines.clear();
+            self.diff_selection_anchor = None;
+            cx.notify();
+            return;
+        }
+
+        if modifiers.shift
+            && let Some((ah, al)) = self.diff_selection_anchor
+            && ah == hunk_idx
+            && let Some(hunk) = self
+                .current_diff
+                .as_ref()
+                .and_then(|d| d.raw_hunks.get(hunk_idx))
+        {
+            let lo = al.min(raw_line_idx);
+            let hi = al.max(raw_line_idx);
+            self.selected_diff_lines.retain(|&(h, _)| h == hunk_idx);
+            for idx in lo..=hi {
+                if hunk
+                    .lines
+                    .get(idx)
+                    .is_some_and(|l| l.kind != LineKind::Context)
+                {
+                    self.selected_diff_lines.insert((hunk_idx, idx));
+                }
+            }
+        } else if modifiers.platform {
+            if self.selected_diff_lines.iter().any(|&(h, _)| h != hunk_idx) {
+                self.selected_diff_lines.clear();
+            }
+            if !self.selected_diff_lines.remove(&(hunk_idx, raw_line_idx)) {
+                self.selected_diff_lines.insert((hunk_idx, raw_line_idx));
+            }
+            self.diff_selection_anchor = Some((hunk_idx, raw_line_idx));
+        } else if self.selected_diff_lines.len() == 1
+            && self.selected_diff_lines.contains(&(hunk_idx, raw_line_idx))
+        {
+            self.selected_diff_lines.clear();
+            self.diff_selection_anchor = None;
+        } else {
+            self.selected_diff_lines.clear();
+            self.selected_diff_lines.insert((hunk_idx, raw_line_idx));
+            self.diff_selection_anchor = Some((hunk_idx, raw_line_idx));
+        }
+        cx.notify();
+    }
+
+    pub fn open_diff_context_menu(
+        &mut self,
+        hunk_idx: usize,
+        clicked_line: Option<usize>,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_context_menus();
+        if self.can_partial_patch_active_diff().is_none() {
+            cx.notify();
+            return;
+        }
+        let target_lines: Vec<usize> = if let Some(rl) = clicked_line {
+            if self.selected_diff_lines.contains(&(hunk_idx, rl)) {
+                let mut v: Vec<usize> = self
+                    .selected_diff_lines
+                    .iter()
+                    .filter(|&&(h, _)| h == hunk_idx)
+                    .map(|&(_, l)| l)
+                    .collect();
+                v.sort_unstable();
+                v
+            } else {
+                self.selected_diff_lines.clear();
+                self.selected_diff_lines.insert((hunk_idx, rl));
+                self.diff_selection_anchor = Some((hunk_idx, rl));
+                vec![rl]
+            }
+        } else {
+            Vec::new()
+        };
+        self.diff_context_menu = Some(DiffContextMenuState {
+            hunk_idx,
+            target_lines,
+            pos,
+        });
+        cx.notify();
+    }
+
+    fn folder_matching_files(&self, repo_name: &str, dir_path: &str) -> (Option<PathBuf>, Vec<ChangedFile>) {
+        let Some(repo) = self
+            .active_batch()
+            .and_then(|b| b.repos.iter().find(|r| r.repo_name == repo_name))
+        else {
+            return (None, Vec::new());
+        };
+        let prefix = if dir_path.ends_with('/') {
+            dir_path.to_string()
+        } else {
+            format!("{dir_path}/")
+        };
+        let files: Vec<ChangedFile> = repo
+            .files
+            .iter()
+            .filter(|f| f.matches_scope(self.diff_scope) && f.key.rel_path.starts_with(&prefix))
+            .cloned()
+            .collect();
+        (Some(repo.path.clone()), files)
+    }
+
+    pub fn stage_folder_files(&mut self, repo_name: &str, dir_path: &str, cx: &mut Context<Self>) {
+        let (Some(repo_path), files) = self.folder_matching_files(repo_name, dir_path) else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut count = 0usize;
+        for f in &files {
+            if f.can_stage() {
+                if let Some(old) = &f.old_path {
+                    paths.push(old.clone());
+                }
+                paths.push(f.key.rel_path.clone());
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let toast = if is_zh() {
+            format!("已暂存目录中 {count} 个文件")
+        } else {
+            format!("Staged {count} file(s) in folder")
+        };
+        self.run_stage_op(toast, move || stage_paths(&repo_path, &paths), cx);
+    }
+
+    pub fn unstage_folder_files(&mut self, repo_name: &str, dir_path: &str, cx: &mut Context<Self>) {
+        let (Some(repo_path), files) = self.folder_matching_files(repo_name, dir_path) else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut count = 0usize;
+        for f in &files {
+            if f.can_unstage() {
+                if let Some(old) = &f.old_path {
+                    paths.push(old.clone());
+                }
+                paths.push(f.key.rel_path.clone());
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let toast = if is_zh() {
+            format!("已取消暂存目录中 {count} 个文件")
+        } else {
+            format!("Unstaged {count} file(s) in folder")
+        };
+        self.run_stage_op(toast, move || unstage_paths(&repo_path, &paths), cx);
+    }
+
+    pub fn mark_folder_reviewed(&mut self, repo_name: &str, dir_path: &str, cx: &mut Context<Self>) {
+        let Some(batch_id) = self.active_batch().map(|b| b.id.clone()) else {
+            return;
+        };
+        let (_, files) = self.folder_matching_files(repo_name, dir_path);
+        let mut marked = 0usize;
+        for f in &files {
+            if !self.store.is_reviewed(&batch_id, &f.key) {
+                self.store.toggle_reviewed(&batch_id, &f.key);
+                marked += 1;
+            }
+        }
+        if self.unreviewed_only {
+            self.rebuild_sidebar_rows(cx);
+        }
+        let toast = if is_zh() {
+            format!("已标记目录中 {marked} 个文件为已审阅")
+        } else {
+            format!("Marked {marked} file(s) as reviewed")
+        };
+        self.set_toast(toast, cx);
+    }
+
+    pub fn stage_or_unstage_diff_partial(
+        &mut self,
+        hunk_idx: usize,
+        selected_lines: Option<HashSet<usize>>,
+        is_stage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.selected_file().cloned() else {
+            return;
+        };
+        let Some(hunk) = self
+            .current_diff
+            .as_ref()
+            .and_then(|d| d.raw_hunks.get(hunk_idx))
+            .cloned()
+        else {
+            return;
+        };
+        let count_desc = selected_lines.as_ref().map(|s| s.len());
+        let toast = match (is_stage, count_desc, is_zh()) {
+            (true, Some(n), true) => format!("已暂存选中的 {n} 行"),
+            (true, Some(n), false) => format!("Staged {n} selected line(s)"),
+            (true, None, true) => "已暂存变更块".to_string(),
+            (true, None, false) => "Staged hunk".to_string(),
+            (false, Some(n), true) => format!("已取消暂存选中的 {n} 行"),
+            (false, Some(n), false) => format!("Unstaged {n} selected line(s)"),
+            (false, None, true) => "已取消暂存变更块".to_string(),
+            (false, None, false) => "Unstaged hunk".to_string(),
+        };
+        let repo_path = file.repo_path.clone();
+        let rel_path = file.key.rel_path.clone();
+        self.run_stage_op(
+            toast,
+            move || {
+                if is_stage {
+                    stage_hunk_or_lines(&repo_path, &rel_path, &hunk, selected_lines.as_ref())
+                } else {
+                    unstage_hunk_or_lines(&repo_path, &rel_path, &hunk, selected_lines.as_ref())
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn prompt_discard_diff_partial(
+        &mut self,
+        hunk_idx: usize,
+        selected_lines: Option<HashSet<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.selected_file().cloned() else {
+            return;
+        };
+        let Some(hunk) = self
+            .current_diff
+            .as_ref()
+            .and_then(|d| d.raw_hunks.get(hunk_idx))
+            .cloned()
+        else {
+            return;
+        };
+        let (title, subtitle) = if let Some(ref set) = selected_lines {
+            let n = set.len();
+            if is_zh() {
+                (
+                    if n == 1 {
+                        "丢弃此行变更？".to_string()
+                    } else {
+                        format!("丢弃选中的 {n} 行变更？")
+                    },
+                    format!("将还原 {} 中选中的 {} 行未暂存修改，此操作不可撤销。", file.file_name, n),
+                )
+            } else {
+                (
+                    format!("Discard {n} selected line(s)?"),
+                    format!(
+                        "This will revert {} selected unstaged line(s) in {}. This cannot be undone.",
+                        n, file.file_name
+                    ),
+                )
+            }
+        } else if is_zh() {
+            (
+                "丢弃此变更块？".to_string(),
+                format!("将还原 {} 中当前变更块的未暂存修改，此操作不可撤销。", file.file_name),
+            )
+        } else {
+            (
+                "Discard this hunk?".to_string(),
+                format!(
+                    "This will revert the unstaged hunk in {}. This cannot be undone.",
+                    file.file_name
+                ),
+            )
+        };
+        self.discard_confirm = Some(DiscardConfirmDialog {
+            title,
+            subtitle: Some(subtitle),
+            preview_files: Vec::new(),
+            untracked_count: 0,
+            include_untracked: false,
+            action: DiscardConfirmAction::DiffHunk {
+                repo_path: file.repo_path,
+                rel_path: file.key.rel_path,
+                hunk,
+                selected_lines,
+            },
+        });
+        cx.notify();
+    }
+
+    pub fn prompt_discard_file(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
+        let reset_staged = matches!(self.diff_scope, DiffScope::Staged | DiffScope::All);
+        let (title, subtitle) = if file.is_untracked {
+            if is_zh() {
+                (
+                    format!("移除未跟踪文件 {}？", file.file_name),
+                    "此文件将安全移至 macOS 废纸篓，随时可从废纸篓恢复。".to_string(),
+                )
+            } else {
+                (
+                    format!("Move untracked {} to Trash?", file.file_name),
+                    "This file will be moved to macOS Trash and can be restored from there."
+                        .to_string(),
+                )
+            }
+        } else if reset_staged && file.is_staged {
+            if is_zh() {
+                (
+                    format!("丢弃 {} 的全部变更？", file.file_name),
+                    "将重置此文件的暂存与工作区修改并还原到 HEAD，此操作不可撤销。".to_string(),
+                )
+            } else {
+                (
+                    format!("Discard all changes in {}?", file.file_name),
+                    "This resets staged and unstaged changes back to HEAD. This cannot be undone."
+                        .to_string(),
+                )
+            }
+        } else if is_zh() {
+            (
+                format!("丢弃 {} 的未暂存变更？", file.file_name),
+                "将把工作区中的未暂存修改还原，此操作不可撤销。".to_string(),
+            )
+        } else {
+            (
+                format!("Discard unstaged changes in {}?", file.file_name),
+                "This reverts unstaged working-tree edits. This cannot be undone.".to_string(),
+            )
+        };
+        let target = DiscardTargetFile {
+            rel_path: file.key.rel_path,
+            old_path: file.old_path,
+            is_untracked: file.is_untracked,
+            is_staged: file.is_staged,
+        };
+        self.discard_confirm = Some(DiscardConfirmDialog {
+            title,
+            subtitle: Some(subtitle),
+            preview_files: Vec::new(),
+            untracked_count: 0,
+            include_untracked: file.is_untracked,
+            action: DiscardConfirmAction::Files {
+                repo_path: file.repo_path,
+                files: vec![target],
+                reset_staged,
+                single_untracked: file.is_untracked,
+            },
+        });
+        cx.notify();
+    }
+
+    pub fn prompt_discard_folder(&mut self, repo_name: &str, dir_path: &str, cx: &mut Context<Self>) {
+        let (Some(repo_path), files) = self.folder_matching_files(repo_name, dir_path) else {
+            return;
+        };
+        let mutable: Vec<ChangedFile> = files
+            .into_iter()
+            .filter(|f| f.commit_hash.is_none() && (f.is_unstaged || f.is_staged || f.is_untracked))
+            .collect();
+        if mutable.is_empty() {
+            return;
+        }
+        let reset_staged = matches!(self.diff_scope, DiffScope::Staged | DiffScope::All);
+        let untracked_count = mutable.iter().filter(|f| f.is_untracked).count();
+        let preview_files: Vec<(String, String, usize, usize, bool)> = mutable
+            .iter()
+            .map(|f| {
+                let (a, d) = f.stats_for_scope(self.diff_scope);
+                (
+                    f.status_for_scope(self.diff_scope).short_tag().to_string(),
+                    f.key.rel_path.clone(),
+                    a,
+                    d,
+                    f.is_untracked,
+                )
+            })
+            .collect();
+        let targets: Vec<DiscardTargetFile> = mutable
+            .into_iter()
+            .map(|f| DiscardTargetFile {
+                rel_path: f.key.rel_path,
+                old_path: f.old_path,
+                is_untracked: f.is_untracked,
+                is_staged: f.is_staged,
+            })
+            .collect();
+        let title = if is_zh() {
+            format!("丢弃目录 {dir_path} 中的变更？")
+        } else {
+            format!("Discard changes in {dir_path}?")
+        };
+        self.discard_confirm = Some(DiscardConfirmDialog {
+            title,
+            subtitle: None,
+            preview_files,
+            untracked_count,
+            include_untracked: false,
+            action: DiscardConfirmAction::Files {
+                repo_path,
+                files: targets,
+                reset_staged,
+                single_untracked: false,
+            },
+        });
+        cx.notify();
+    }
+
+    pub fn prompt_discard_repo(&mut self, repo_name: &str, repo_path: PathBuf, cx: &mut Context<Self>) {
+        let Some(repo) = self
+            .active_batch()
+            .and_then(|b| b.repos.iter().find(|r| r.repo_name == repo_name))
+        else {
+            return;
+        };
+        let reset_staged = matches!(self.diff_scope, DiffScope::Staged | DiffScope::All);
+        let mutable: Vec<ChangedFile> = repo
+            .files
+            .iter()
+            .filter(|f| {
+                f.matches_scope(self.diff_scope)
+                    && f.commit_hash.is_none()
+                    && (f.is_unstaged || f.is_staged || f.is_untracked)
+            })
+            .cloned()
+            .collect();
+        if mutable.is_empty() {
+            return;
+        }
+        let untracked_count = mutable.iter().filter(|f| f.is_untracked).count();
+        let preview_files: Vec<(String, String, usize, usize, bool)> = mutable
+            .iter()
+            .map(|f| {
+                let (a, d) = f.stats_for_scope(self.diff_scope);
+                (
+                    f.status_for_scope(self.diff_scope).short_tag().to_string(),
+                    f.key.rel_path.clone(),
+                    a,
+                    d,
+                    f.is_untracked,
+                )
+            })
+            .collect();
+        let targets: Vec<DiscardTargetFile> = mutable
+            .into_iter()
+            .map(|f| DiscardTargetFile {
+                rel_path: f.key.rel_path,
+                old_path: f.old_path,
+                is_untracked: f.is_untracked,
+                is_staged: f.is_staged,
+            })
+            .collect();
+        let title = if is_zh() {
+            format!("丢弃仓库 {repo_name} 的变更？")
+        } else {
+            format!("Discard changes in {repo_name}?")
+        };
+        self.discard_confirm = Some(DiscardConfirmDialog {
+            title,
+            subtitle: None,
+            preview_files,
+            untracked_count,
+            include_untracked: false,
+            action: DiscardConfirmAction::Files {
+                repo_path,
+                files: targets,
+                reset_staged,
+                single_untracked: false,
+            },
+        });
+        cx.notify();
+    }
+
+    pub fn execute_discard_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dlg) = self.discard_confirm.take() else {
+            return;
+        };
+        match dlg.action {
+            DiscardConfirmAction::DiffHunk {
+                repo_path,
+                rel_path,
+                hunk,
+                selected_lines,
+            } => {
+                let toast = match (selected_lines.as_ref().map(|s| s.len()), is_zh()) {
+                    (Some(n), true) => format!("已丢弃选中的 {n} 行变更"),
+                    (Some(n), false) => format!("Discarded {n} selected line(s)"),
+                    (None, true) => "已丢弃变更块".to_string(),
+                    (None, false) => "Discarded hunk".to_string(),
+                };
+                self.run_stage_op(
+                    toast,
+                    move || {
+                        discard_hunk_or_lines(
+                            &repo_path,
+                            &rel_path,
+                            &hunk,
+                            selected_lines.as_ref(),
+                        )
+                    },
+                    cx,
+                );
+            }
+            DiscardConfirmAction::Files {
+                repo_path,
+                files,
+                reset_staged,
+                single_untracked,
+            } => {
+                let inc = single_untracked || dlg.include_untracked;
+                let affected = files
+                    .iter()
+                    .filter(|f| !f.is_untracked || inc)
+                    .count();
+                if affected == 0 {
+                    cx.notify();
+                    return;
+                }
+                let toast = if single_untracked {
+                    if is_zh() {
+                        "已将未跟踪文件移至废纸篓".to_string()
+                    } else {
+                        "Moved untracked file to Trash".to_string()
+                    }
+                } else if is_zh() {
+                    format!("已丢弃 {affected} 个文件的变更")
+                } else {
+                    format!("Discarded changes in {affected} file(s)")
+                };
+                self.run_stage_op(
+                    toast,
+                    move || discard_files(&repo_path, &files, reset_staged, inc),
+                    cx,
+                );
+            }
+        }
     }
 
     pub fn stage_file_item(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
@@ -2138,35 +2772,35 @@ impl BatchDiffWorkspace {
     }
 
     fn on_next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
-        if self.show_launcher || self.show_preferences {
+        if self.show_launcher || self.show_preferences || self.discard_confirm.is_some() {
             return;
         }
         self.step_file(1, cx);
     }
 
     fn on_prev_file(&mut self, _: &PrevFile, _: &mut Window, cx: &mut Context<Self>) {
-        if self.show_launcher || self.show_preferences {
+        if self.show_launcher || self.show_preferences || self.discard_confirm.is_some() {
             return;
         }
         self.step_file(-1, cx);
     }
 
     fn on_next_hunk(&mut self, _: &NextHunk, _: &mut Window, cx: &mut Context<Self>) {
-        if self.show_launcher || self.show_preferences {
+        if self.show_launcher || self.show_preferences || self.discard_confirm.is_some() {
             return;
         }
         self.step_hunk(1, cx);
     }
 
     fn on_prev_hunk(&mut self, _: &PrevHunk, _: &mut Window, cx: &mut Context<Self>) {
-        if self.show_launcher || self.show_preferences {
+        if self.show_launcher || self.show_preferences || self.discard_confirm.is_some() {
             return;
         }
         self.step_hunk(-1, cx);
     }
 
     fn cycle_scope(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.show_launcher || self.show_preferences {
+        if self.show_launcher || self.show_preferences || self.discard_confirm.is_some() {
             return;
         }
         const ORDER: [DiffScope; 4] = [
@@ -2684,23 +3318,26 @@ impl BatchDiffWorkspace {
     }
 
     fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_launcher
+        if self.discard_confirm.is_some()
+            || self.show_launcher
             || self.show_notes_panel
             || self.show_preferences
             || self.tab_context_menu.is_some()
             || self.repo_context_menu.is_some()
+            || self.dir_context_menu.is_some()
             || self.file_context_menu.is_some()
+            || self.diff_context_menu.is_some()
             || self.show_shortcuts_popover
             || self.show_view_options_popover
+            || !self.selected_diff_lines.is_empty()
         {
+            self.discard_confirm = None;
             self.show_launcher = false;
             self.show_notes_panel = false;
             self.show_preferences = false;
-            self.tab_context_menu = None;
-            self.repo_context_menu = None;
-            self.file_context_menu = None;
-            self.show_shortcuts_popover = false;
-            self.show_view_options_popover = false;
+            self.dismiss_context_menus();
+            self.selected_diff_lines.clear();
+            self.diff_selection_anchor = None;
         }
         self.focus.focus(window);
         cx.notify();
@@ -3946,17 +4583,23 @@ impl BatchDiffWorkspace {
             format!("Open in {editor_label}")
         };
 
-        let (repo_branch, has_unstaged, has_staged) = self
+        let (repo_branch, has_unstaged, has_staged, can_discard_repo) = self
             .active_batch()
             .and_then(|b| b.repos.iter().find(|r| r.repo_name == repo_name))
             .map(|r| {
+                let discardable = r.files.iter().any(|f| {
+                    f.matches_scope(self.diff_scope)
+                        && f.commit_hash.is_none()
+                        && (f.is_unstaged || f.is_staged || f.is_untracked)
+                });
                 (
                     r.branch.clone(),
                     r.files.iter().any(|f| f.can_stage()),
                     r.files.iter().any(|f| f.can_unstage()),
+                    discardable,
                 )
             })
-            .unwrap_or_else(|| (String::new(), false, false));
+            .unwrap_or_else(|| (String::new(), false, false, false));
         let repo_stage_action: Option<bool> = match self.diff_scope {
             DiffScope::Unstaged if has_unstaged => Some(true),
             DiffScope::Staged if has_staged => Some(false),
@@ -3975,6 +4618,9 @@ impl BatchDiffWorkspace {
         let menu_width = px(236.0);
         let mut est_h = 162.0;
         if repo_stage_action.is_some() {
+            est_h += 30.0;
+        }
+        if can_discard_repo {
             est_h += 30.0;
         }
         if can_remove_from_group {
@@ -3996,6 +4642,8 @@ impl BatchDiffWorkspace {
         let rp_fetch = repo_path.clone();
         let rn_stage = repo_name.clone();
         let rp_stage = repo_path.clone();
+        let rn_discard = repo_name.clone();
+        let rp_discard = repo_path.clone();
         let rn_open = repo_name.clone();
         let rp_open = repo_path.clone();
         let rp_finder = repo_path.clone();
@@ -4188,6 +4836,44 @@ impl BatchDiffWorkspace {
                                 }),
                         )
                     })
+                    // 1c. Discard changes in repo (still inside Git group!)
+                    .when(can_discard_repo, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-repo-discard-all")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::del_text())
+                                .hover(|s| s.bg(Palette::del_row_bg()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.repo_context_menu = None;
+                                    this.prompt_discard_repo(
+                                        &rn_discard,
+                                        rp_discard.clone(),
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.0))
+                                        .text_color(Palette::del_text())
+                                        .child("↩"),
+                                )
+                                .child(t("Discard repo changes…")),
+                        )
+                    })
                     // Separator between Git actions and external tools
                     .child(
                         div()
@@ -4347,6 +5033,9 @@ impl BatchDiffWorkspace {
             !matches!(self.diff_scope, DiffScope::Staged | DiffScope::Committed) && file.can_stage();
         let show_unstage =
             matches!(self.diff_scope, DiffScope::Staged | DiffScope::All) && file.can_unstage();
+        let show_discard =
+            file.commit_hash.is_none() && (file.is_unstaged || file.is_staged || file.is_untracked);
+        let has_git_group = show_stage || show_unstage || show_discard;
 
         let editor_label = self
             .store
@@ -4365,11 +5054,14 @@ impl BatchDiffWorkspace {
         };
 
         let menu_width = px(224.0);
-        let mut est_h = 158.0;
+        let mut est_h = 166.0;
         if show_stage {
             est_h += 28.0;
         }
         if show_unstage {
+            est_h += 28.0;
+        }
+        if show_discard {
             est_h += 28.0;
         }
         let est_height = px(est_h);
@@ -4386,6 +5078,8 @@ impl BatchDiffWorkspace {
 
         let file_stage = file.clone();
         let file_unstage = file.clone();
+        let file_discard = file.clone();
+        let is_untracked = file.is_untracked;
         let key_rev = file.key.clone();
         let file_copy = file.clone();
         let full_path_open = file.repo_path.join(&file.key.rel_path);
@@ -4565,7 +5259,53 @@ impl BatchDiffWorkspace {
                                 ),
                         )
                     })
-                    // Mark / Unmark reviewed
+                    // Discard / Trash file (still inside Git group!)
+                    .when(show_discard, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-file-discard")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::del_text())
+                                .hover(|s| s.bg(Palette::del_row_bg()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.file_context_menu = None;
+                                    this.prompt_discard_file(file_discard.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.0))
+                                        .text_color(Palette::del_text())
+                                        .child(if is_untracked { "⌫" } else { "↩" }),
+                                )
+                                .child(if is_untracked {
+                                    t("Move untracked file to Trash…")
+                                } else {
+                                    t("Discard changes…")
+                                }),
+                        )
+                    })
+                    // Separator between Git group and Review group
+                    .when(has_git_group, |el| {
+                        el.child(
+                            div()
+                                .h(px(1.0))
+                                .my(px(2.0))
+                                .mx(px(6.0))
+                                .bg(Palette::border_subtle()),
+                        )
+                    })
+                    // Group 2: Review action (Mark / Unmark reviewed)
                     .child(
                         div()
                             .id("ctx-file-reviewed")
@@ -4732,6 +5472,978 @@ impl BatchDiffWorkspace {
                                     .text_color(Palette::text_muted()),
                             )
                             .child(t("Reveal in Finder")),
+                    ),
+            )
+    }
+
+    fn render_dir_context_menu(
+        &self,
+        repo_name: String,
+        dir_path: String,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (repo_path_opt, files) = self.folder_matching_files(&repo_name, &dir_path);
+        let file_count = files.len();
+        let can_stage = !matches!(self.diff_scope, DiffScope::Staged | DiffScope::Committed)
+            && files.iter().any(|f| f.can_stage());
+        let can_unstage = matches!(self.diff_scope, DiffScope::Staged | DiffScope::All)
+            && files.iter().any(|f| f.can_unstage());
+        let discardable_count = files
+            .iter()
+            .filter(|f| f.commit_hash.is_none() && (f.is_unstaged || f.is_staged || f.is_untracked))
+            .count();
+        let can_discard = discardable_count > 0;
+        let has_git_group = can_stage || can_unstage || can_discard;
+
+        let menu_width = px(236.0);
+        let mut est_h = 138.0;
+        if can_stage {
+            est_h += 28.0;
+        }
+        if can_unstage {
+            est_h += 28.0;
+        }
+        if can_discard {
+            est_h += 28.0;
+        }
+        let est_height = px(est_h);
+        let win_w = window.bounds().size.width;
+        let win_h = window.bounds().size.height;
+        let left = pos
+            .x
+            .min((win_w - menu_width - px(8.0)).max(px(8.0)))
+            .max(px(8.0));
+        let top = pos
+            .y
+            .min((win_h - est_height - px(8.0)).max(px(32.0)))
+            .max(px(32.0));
+
+        let rn_stage = repo_name.clone();
+        let dp_stage = dir_path.clone();
+        let rn_unstage = repo_name.clone();
+        let dp_unstage = dir_path.clone();
+        let rn_discard = repo_name.clone();
+        let dp_discard = dir_path.clone();
+        let rn_rev = repo_name.clone();
+        let dp_rev = dir_path.clone();
+        let full_dir_path = repo_path_opt.map(|rp| rp.join(&dir_path));
+        let full_dir_copy = full_dir_path.clone();
+        let full_dir_finder = full_dir_path.clone();
+
+        let discard_label = if is_zh() {
+            format!("丢弃此目录变更 ({discardable_count})…")
+        } else {
+            format!("Discard folder changes ({discardable_count})…")
+        };
+        let count_pill = if is_zh() {
+            format!("{file_count} 个文件")
+        } else {
+            format!("{file_count} files")
+        };
+
+        div()
+            .id("dir-context-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dir_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.dir_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("dir-context-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(menu_width)
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Folder caption + file count pill
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_dim())
+                                    .child(dir_path),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(0.5))
+                                    .rounded(px(3.5))
+                                    .bg(Palette::control_bg())
+                                    .flex_shrink_0()
+                                    .font_family("Menlo")
+                                    .text_size(px(9.5))
+                                    .text_color(Palette::accent_text())
+                                    .child(count_pill),
+                            ),
+                    )
+                    // Group 1: Git actions
+                    .when(can_stage, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-dir-stage")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dir_context_menu = None;
+                                    this.stage_folder_files(&rn_stage, &dp_stage, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(Palette::add_text())
+                                        .child("+"),
+                                )
+                                .child(t("Stage all in folder")),
+                        )
+                    })
+                    .when(can_unstage, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-dir-unstage")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dir_context_menu = None;
+                                    this.unstage_folder_files(&rn_unstage, &dp_unstage, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(Palette::text_muted())
+                                        .child("−"),
+                                )
+                                .child(t("Unstage all in folder")),
+                        )
+                    })
+                    .when(can_discard, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-dir-discard")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::del_text())
+                                .hover(|s| s.bg(Palette::del_row_bg()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dir_context_menu = None;
+                                    this.prompt_discard_folder(&rn_discard, &dp_discard, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.0))
+                                        .text_color(Palette::del_text())
+                                        .child("↩"),
+                                )
+                                .child(discard_label),
+                        )
+                    })
+                    // Separator between Git group and Review group
+                    .when(has_git_group, |el| {
+                        el.child(
+                            div()
+                                .h(px(1.0))
+                                .my(px(2.0))
+                                .mx(px(6.0))
+                                .bg(Palette::border_subtle()),
+                        )
+                    })
+                    // Group 2: Review action
+                    .child(
+                        div()
+                            .id("ctx-dir-mark-reviewed")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_primary())
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dir_context_menu = None;
+                                this.mark_folder_reviewed(&rn_rev, &dp_rev, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(Palette::accent_text())
+                                    .child("✓"),
+                            )
+                            .child(t("Mark all as Reviewed")),
+                    )
+                    // Separator between Review group and External Tools
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .my(px(2.0))
+                            .mx(px(6.0))
+                            .bg(Palette::border_subtle()),
+                    )
+                    // Group 3: External tools
+                    .child(
+                        div()
+                            .id("ctx-dir-copy-path")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dir_context_menu = None;
+                                if let Some(p) = full_dir_copy.as_ref() {
+                                    let text = p.to_string_lossy().to_string();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                    this.set_toast(
+                                        if is_zh() {
+                                            format!("已复制路径：{text}")
+                                        } else {
+                                            format!("Copied path: {text}")
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/copy.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(t("Copy Folder Path")),
+                    )
+                    .child(
+                        div()
+                            .id("ctx-dir-reveal-finder")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_secondary())
+                            .hover(|s| {
+                                s.bg(Palette::row_hover())
+                                    .text_color(Palette::text_primary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dir_context_menu = None;
+                                if let Some(p) = full_dir_finder.clone() {
+                                    this.reveal_repo_in_finder(p, cx);
+                                }
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(Palette::text_muted()),
+                            )
+                            .child(t("Reveal in Finder")),
+                    ),
+            )
+    }
+
+    fn render_diff_context_menu(
+        &self,
+        menu: DiffContextMenuState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(effective_scope) = self.can_partial_patch_active_diff() else {
+            return div().into_any_element();
+        };
+        let is_staged_scope = effective_scope == DiffScope::Staged;
+        let hunk_idx = menu.hunk_idx;
+        let line_count = menu.target_lines.len();
+        let has_lines = line_count > 0;
+        let line_set: HashSet<usize> = menu.target_lines.iter().copied().collect();
+
+        let caption = if line_count == 0 {
+            if is_zh() {
+                format!("变更块 #{}", hunk_idx + 1)
+            } else {
+                format!("Hunk #{}", hunk_idx + 1)
+            }
+        } else if line_count == 1 {
+            let ln = self
+                .current_diff
+                .as_ref()
+                .and_then(|d| d.raw_hunks.get(hunk_idx))
+                .and_then(|h| h.lines.get(menu.target_lines[0]))
+                .and_then(|l| l.new_line.or(l.old_line));
+            if is_zh() {
+                match ln {
+                    Some(n) => format!("第 {n} 行 · 变更块 #{}", hunk_idx + 1),
+                    None => format!("已选 1 行 · 变更块 #{}", hunk_idx + 1),
+                }
+            } else {
+                match ln {
+                    Some(n) => format!("Line {n} · Hunk #{}", hunk_idx + 1),
+                    None => format!("1 line · Hunk #{}", hunk_idx + 1),
+                }
+            }
+        } else if is_zh() {
+            format!("已选 {line_count} 行 · 变更块 #{}", hunk_idx + 1)
+        } else {
+            format!("{line_count} lines · Hunk #{}", hunk_idx + 1)
+        };
+
+        let line_stage_label = match (is_staged_scope, line_count, is_zh()) {
+            (false, 1, true) => "暂存此行".to_string(),
+            (false, n, true) => format!("暂存选中的 {n} 行"),
+            (false, 1, false) => "Stage this line".to_string(),
+            (false, n, false) => format!("Stage {n} selected lines"),
+            (true, 1, true) => "取消暂存此行".to_string(),
+            (true, n, true) => format!("取消暂存选中的 {n} 行"),
+            (true, 1, false) => "Unstage this line".to_string(),
+            (true, n, false) => format!("Unstage {n} selected lines"),
+        };
+        let line_discard_label = match (line_count, is_zh()) {
+            (1, true) => "丢弃此行变更…".to_string(),
+            (n, true) => format!("丢弃选中的 {n} 行…"),
+            (1, false) => "Discard this line…".to_string(),
+            (n, false) => format!("Discard {n} selected lines…"),
+        };
+
+        let menu_width = px(216.0);
+        let mut est_h = 34.0;
+        if has_lines {
+            est_h += if is_staged_scope { 30.0 } else { 60.0 };
+            est_h += 8.0;
+        }
+        est_h += if is_staged_scope { 30.0 } else { 60.0 };
+        let est_height = px(est_h);
+        let win_w = window.bounds().size.width;
+        let win_h = window.bounds().size.height;
+        let left = menu
+            .pos
+            .x
+            .min((win_w - menu_width - px(8.0)).max(px(8.0)))
+            .max(px(8.0));
+        let top = menu
+            .pos
+            .y
+            .min((win_h - est_height - px(8.0)).max(px(32.0)))
+            .max(px(32.0));
+
+        let line_set_stage = line_set.clone();
+        let line_set_discard = line_set;
+
+        div()
+            .id("diff-context-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.diff_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.diff_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("diff-context-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(menu_width)
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_dim())
+                            .truncate()
+                            .child(caption),
+                    )
+                    .when(has_lines, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-diff-line-stage")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_primary())
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.diff_context_menu = None;
+                                    this.stage_or_unstage_diff_partial(
+                                        hunk_idx,
+                                        Some(line_set_stage.clone()),
+                                        !is_staged_scope,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(if is_staged_scope {
+                                            Palette::text_muted()
+                                        } else {
+                                            Palette::add_text()
+                                        })
+                                        .child(if is_staged_scope { "−" } else { "+" }),
+                                )
+                                .child(line_stage_label),
+                        )
+                        .when(!is_staged_scope, |el2| {
+                            el2.child(
+                                div()
+                                    .id("ctx-diff-line-discard")
+                                    .h(px(28.0))
+                                    .px(px(10.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(12.0))
+                                    .text_color(Palette::del_text())
+                                    .hover(|s| s.bg(Palette::del_row_bg()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.diff_context_menu = None;
+                                        this.prompt_discard_diff_partial(
+                                            hunk_idx,
+                                            Some(line_set_discard.clone()),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(12.0))
+                                            .flex()
+                                            .justify_center()
+                                            .font_family("Menlo")
+                                            .text_size(px(12.0))
+                                            .text_color(Palette::del_text())
+                                            .child("↩"),
+                                    )
+                                    .child(line_discard_label),
+                            )
+                        })
+                        .child(
+                            div()
+                                .h(px(1.0))
+                                .my(px(2.0))
+                                .mx(px(6.0))
+                                .bg(Palette::border_subtle()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("ctx-diff-hunk-stage")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(Palette::text_primary())
+                            .hover(|s| s.bg(Palette::row_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.diff_context_menu = None;
+                                this.stage_or_unstage_diff_partial(
+                                    hunk_idx,
+                                    None,
+                                    !is_staged_scope,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .flex()
+                                    .justify_center()
+                                    .font_family("Menlo")
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if is_staged_scope {
+                                        Palette::text_muted()
+                                    } else {
+                                        Palette::add_text()
+                                    })
+                                    .child(if is_staged_scope { "−" } else { "+" }),
+                            )
+                            .child(if is_staged_scope {
+                                t("Unstage entire hunk")
+                            } else {
+                                t("Stage entire hunk")
+                            }),
+                    )
+                    .when(!is_staged_scope, |el| {
+                        el.child(
+                            div()
+                                .id("ctx-diff-hunk-discard")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(Palette::del_text())
+                                .hover(|s| s.bg(Palette::del_row_bg()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.diff_context_menu = None;
+                                    this.prompt_discard_diff_partial(hunk_idx, None, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .flex()
+                                        .justify_center()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.0))
+                                        .text_color(Palette::del_text())
+                                        .child("↩"),
+                                )
+                                .child(t("Discard entire hunk…")),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_discard_confirm_modal(
+        &self,
+        dlg: &DiscardConfirmDialog,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_batch = !dlg.preview_files.is_empty();
+        let tracked_count = dlg
+            .preview_files
+            .iter()
+            .filter(|(_, _, _, _, u)| !*u)
+            .count();
+        let active_count = if dlg.include_untracked {
+            dlg.preview_files.len()
+        } else {
+            tracked_count
+        };
+        let is_single_untracked = matches!(
+            dlg.action,
+            DiscardConfirmAction::Files {
+                single_untracked: true,
+                ..
+            }
+        );
+        let confirm_disabled = is_batch && active_count == 0;
+        let confirm_label = if is_single_untracked {
+            t("Move to Trash").to_string()
+        } else if is_batch {
+            if is_zh() {
+                format!("丢弃 {active_count} 个文件")
+            } else {
+                format!("Discard {active_count} file(s)")
+            }
+        } else {
+            t("Confirm Discard").to_string()
+        };
+
+        let visible_preview: Vec<_> = dlg.preview_files.iter().take(6).cloned().collect();
+        let hidden_more = dlg.preview_files.len().saturating_sub(visible_preview.len());
+        let include_untracked = dlg.include_untracked;
+
+        div()
+            .id("discard-confirm-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(gpui::rgba(0x00000078))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.discard_confirm = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("discard-confirm-dialog")
+                    .w(px(if is_batch { 420.0 } else { 360.0 }))
+                    .p(px(16.0))
+                    .rounded(px(11.0))
+                    .bg(Palette::popover_bg())
+                    .border_1()
+                    .border_color(Palette::border_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::text_primary())
+                            .child(dlg.title.clone()),
+                    )
+                    .when_some(dlg.subtitle.clone(), |el, sub| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(Palette::text_secondary())
+                                .child(sub),
+                        )
+                    })
+                    .when(is_batch, |el| {
+                        el.child(
+                            div()
+                                .p(px(8.0))
+                                .rounded(px(7.0))
+                                .bg(Palette::editor_bg())
+                                .border_1()
+                                .border_color(Palette::border())
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .font_family("Menlo")
+                                .text_size(px(10.5))
+                                .children(visible_preview.into_iter().map(
+                                    |(tag, path, add, del, is_u)| {
+                                        let skipped = is_u && !include_untracked;
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .when(skipped, |r| r.opacity(0.45))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .w(px(12.0))
+                                                            .flex_shrink_0()
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(if is_u {
+                                                                Palette::add_text()
+                                                            } else {
+                                                                Palette::accent_text()
+                                                            })
+                                                            .child(tag),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_color(Palette::text_body())
+                                                            .child(path),
+                                                    ),
+                                            )
+                                            .child(if is_u {
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(px(10.0))
+                                                    .text_color(if include_untracked {
+                                                        Palette::del_text()
+                                                    } else {
+                                                        Palette::text_dim()
+                                                    })
+                                                    .child(if include_untracked {
+                                                        t("Trash")
+                                                    } else {
+                                                        t("Keep")
+                                                    })
+                                            } else {
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_color(Palette::add_text())
+                                                            .child(format!("+{add}")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(Palette::del_text())
+                                                            .child(format!("-{del}")),
+                                                    )
+                                            })
+                                    },
+                                ))
+                                .when(hidden_more > 0, |list| {
+                                    list.child(
+                                        div()
+                                            .pt(px(2.0))
+                                            .text_size(px(10.0))
+                                            .text_color(Palette::text_dim())
+                                            .child(if is_zh() {
+                                                format!("…及其他 {hidden_more} 个文件")
+                                            } else {
+                                                format!("…and {hidden_more} more file(s)")
+                                            }),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(dlg.untracked_count > 0, |el| {
+                        let u_cnt = dlg.untracked_count;
+                        let chk_label = if is_zh() {
+                            format!("同时移除 {u_cnt} 个未跟踪文件（移至 macOS 废纸篓）")
+                        } else {
+                            format!("Also move {u_cnt} untracked file(s) to macOS Trash")
+                        };
+                        el.child(
+                            div()
+                                .id("discard-chk-untracked")
+                                .px(px(6.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .hover(|s| s.bg(Palette::row_hover()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(d) = this.discard_confirm.as_mut() {
+                                        d.include_untracked = !d.include_untracked;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(14.0))
+                                        .h(px(14.0))
+                                        .rounded(px(3.5))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(if include_untracked {
+                                            Palette::accent()
+                                        } else {
+                                            Palette::control_bg()
+                                        })
+                                        .border_1()
+                                        .border_color(if include_untracked {
+                                            Palette::accent_soft_border()
+                                        } else {
+                                            Palette::border_strong()
+                                        })
+                                        .text_size(px(10.0))
+                                        .text_color(gpui::white())
+                                        .child(if include_untracked { "✓" } else { "" }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(Palette::text_secondary())
+                                        .child(chk_label),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("discard-btn-cancel")
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(Palette::control_bg())
+                                    .border_1()
+                                    .border_color(Palette::border_strong())
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .text_color(Palette::text_secondary())
+                                    .hover(|s| {
+                                        s.bg(Palette::control_hover())
+                                            .text_color(Palette::text_primary())
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.discard_confirm = None;
+                                        cx.notify();
+                                    }))
+                                    .child(t("Cancel")),
+                            )
+                            .child(
+                                div()
+                                    .id("discard-btn-confirm")
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(if confirm_disabled {
+                                        Palette::control_bg()
+                                    } else {
+                                        gpui::rgba(0xdc2626ff).into()
+                                    })
+                                    .border_1()
+                                    .border_color(if confirm_disabled {
+                                        Palette::border()
+                                    } else {
+                                        gpui::rgba(0xef4444ff).into()
+                                    })
+                                    .when(!confirm_disabled, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|s| s.bg(gpui::rgba(0xb91c1cff)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.execute_discard_dialog(cx);
+                                            }))
+                                    })
+                                    .when(confirm_disabled, |b| b.opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if confirm_disabled {
+                                        Palette::text_dim()
+                                    } else {
+                                        gpui::white()
+                                    })
+                                    .child(confirm_label),
+                            ),
                     ),
             )
     }
@@ -5238,9 +6950,20 @@ impl Render for BatchDiffWorkspace {
                     el.child(self.render_repo_context_menu(repo_name, repo_path, pos, window, cx))
                 },
             )
+            // Right-click Context Menu for Folders
+            .when_some(
+                self.dir_context_menu.clone(),
+                |el, (repo_name, dir_path, pos)| {
+                    el.child(self.render_dir_context_menu(repo_name, dir_path, pos, window, cx))
+                },
+            )
             // Right-click Context Menu for Files
             .when_some(self.file_context_menu.clone(), |el, (file, pos)| {
                 el.child(self.render_file_context_menu(file, pos, window, cx))
+            })
+            // Right-click Context Menu for Diff Lines / Hunks
+            .when_some(self.diff_context_menu.clone(), |el, menu| {
+                el.child(self.render_diff_context_menu(menu, window, cx))
             })
             // Floating Diff View Options Popover
             .when(self.show_view_options_popover, |el| {
@@ -5249,6 +6972,10 @@ impl Render for BatchDiffWorkspace {
             // Floating Keyboard Shortcuts Popover
             .when(self.show_shortcuts_popover, |el| {
                 el.child(self.render_shortcuts_popover(cx))
+            })
+            // Minimal Confirmation Dialog for Discard / Reset
+            .when_some(self.discard_confirm.as_ref(), |el, dlg| {
+                el.child(self.render_discard_confirm_modal(dlg, cx))
             })
     }
 }

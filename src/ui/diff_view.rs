@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
@@ -268,6 +269,7 @@ impl BatchDiffWorkspace {
                                 let sel_line = self.selected_line_no;
                                 let horiz_offset = if self.soft_wrap { 0.0 } else { self.horiz_offset };
                                 let active_hunk = self.hunk_focus_active.then_some(self.active_hunk_cursor);
+                                let selected_diff_lines = self.selected_diff_lines.clone();
 
                                 let mut list = uniform_list(
                                     "diff-virtual-list",
@@ -309,6 +311,7 @@ impl BatchDiffWorkspace {
                                                             sel_line,
                                                             horiz_offset,
                                                             hunk_info,
+                                                            &selected_diff_lines,
                                                             cx,
                                                         )
                                                     }
@@ -326,6 +329,7 @@ impl BatchDiffWorkspace {
                                                             sel_line,
                                                             horiz_offset,
                                                             hunk_info,
+                                                            &selected_diff_lines,
                                                             cx,
                                                         )
                                                     }
@@ -1288,6 +1292,7 @@ fn render_split_row(
     selected_line: Option<usize>,
     horiz_offset: f32,
     hunk_info: Option<(usize, usize, bool)>,
+    selected_diff_lines: &HashSet<(usize, usize)>,
     cx: &mut Context<BatchDiffWorkspace>,
 ) -> gpui::AnyElement {
     match row {
@@ -1312,6 +1317,12 @@ fn render_split_row(
                 .map(|c| c.line_no)
                 .or_else(|| left.as_ref().map(|c| c.line_no));
             let is_line_selected = line_target.is_some() && line_target == selected_line;
+            let left_selected = left
+                .as_ref()
+                .is_some_and(|c| selected_diff_lines.contains(&(c.hunk_idx, c.raw_line_idx)));
+            let right_selected = right
+                .as_ref()
+                .is_some_and(|c| selected_diff_lines.contains(&(c.hunk_idx, c.raw_line_idx)));
 
             div()
                 .id(SharedString::from(format!("split-row-{ix}")))
@@ -1319,26 +1330,45 @@ fn render_split_row(
                 .w_full()
                 .flex()
                 .overflow_hidden()
-                .when(is_line_selected, |el| {
+                .when(is_line_selected && !left_selected && !right_selected, |el| {
                     el.border_b_1().border_color(Palette::accent_soft_border())
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_line_no = line_target;
-                    cx.notify();
-                }))
-                .child(render_split_cell(left.as_ref(), font_size, horiz_offset, true))
-                .child(render_split_cell(right.as_ref(), font_size, horiz_offset, false))
+                .child(render_split_cell(
+                    ix,
+                    true,
+                    left.as_ref(),
+                    font_size,
+                    horiz_offset,
+                    true,
+                    left_selected,
+                    cx,
+                ))
+                .child(render_split_cell(
+                    ix,
+                    false,
+                    right.as_ref(),
+                    font_size,
+                    horiz_offset,
+                    false,
+                    right_selected,
+                    cx,
+                ))
                 .into_any_element()
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_split_cell(
+    ix: usize,
+    is_left: bool,
     cell: Option<&SplitCell>,
     font_size: f32,
     horiz_offset: f32,
     has_right_border: bool,
-) -> impl IntoElement {
+    is_diff_selected: bool,
+    cx: &mut Context<BatchDiffWorkspace>,
+) -> gpui::AnyElement {
     let base = div()
         .w_1_2()
         .min_w_0()
@@ -1351,10 +1381,10 @@ fn render_split_cell(
         });
 
     let Some(c) = cell else {
-        return base.bg(Palette::empty_cell_bg());
+        return base.bg(Palette::empty_cell_bg()).into_any_element();
     };
 
-    let (row_bg, gutter_bg, gutter_fg, sign, sign_fg) = match c.kind {
+    let (mut row_bg, mut gutter_bg, mut gutter_fg, sign, sign_fg) = match c.kind {
         LineKind::Context => (
             gpui::transparent_black(),
             Palette::gutter_bg(),
@@ -1377,6 +1407,11 @@ fn render_split_cell(
             Palette::add_text(),
         ),
     };
+    if is_diff_selected {
+        row_bg = Palette::accent_soft_bg();
+        gutter_bg = Palette::accent_soft_bg();
+        gutter_fg = Palette::accent_text();
+    }
 
     let styled = if c.line.highlights.is_empty() {
         StyledText::new(c.line.text.clone())
@@ -1384,12 +1419,52 @@ fn render_split_cell(
         StyledText::new(c.line.text.clone()).with_highlights(c.line.highlights.clone())
     };
 
-    base.bg(row_bg)
+    let hunk_idx = c.hunk_idx;
+    let raw_line_idx = c.raw_line_idx;
+    let kind = c.kind;
+    let line_no = c.line_no;
+    let cell_id = SharedString::from(format!(
+        "split-cell-{}-{ix}",
+        if is_left { "l" } else { "r" }
+    ));
+
+    base.id(cell_id)
+        .bg(row_bg)
         .font_family("Menlo")
         .text_size(px(font_size))
+        .when(kind != LineKind::Context, |el| el.cursor_pointer())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.handle_diff_line_click(hunk_idx, raw_line_idx, kind, Some(line_no), ev.modifiers, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_diff_context_menu(
+                    hunk_idx,
+                    (kind != LineKind::Context).then_some(raw_line_idx),
+                    ev.position,
+                    cx,
+                );
+            }),
+        )
         .child(
             div()
-                .w(px(42.0))
+                .w(px(2.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(if is_diff_selected {
+                    Palette::accent_text()
+                } else {
+                    gutter_bg
+                }),
+        )
+        .child(
+            div()
+                .w(px(40.0))
                 .h_full()
                 .flex_shrink_0()
                 .bg(gutter_bg)
@@ -1431,6 +1506,7 @@ fn render_split_cell(
                         .child(styled),
                 ),
         )
+        .into_any_element()
 }
 
 fn render_unified_row(
@@ -1441,6 +1517,7 @@ fn render_unified_row(
     selected_line: Option<usize>,
     horiz_offset: f32,
     hunk_info: Option<(usize, usize, bool)>,
+    selected_diff_lines: &HashSet<(usize, usize)>,
     cx: &mut Context<BatchDiffWorkspace>,
 ) -> gpui::AnyElement {
     match row {
@@ -1465,10 +1542,13 @@ fn render_unified_row(
             new_line,
             line,
             is_continuation,
+            hunk_idx,
+            raw_line_idx,
         } => {
             let line_target = new_line.or(*old_line);
             let is_line_selected = line_target.is_some() && line_target == selected_line;
-            let (row_bg, gutter_bg, gutter_fg, sign, sign_fg) = match kind {
+            let is_diff_selected = selected_diff_lines.contains(&(*hunk_idx, *raw_line_idx));
+            let (mut row_bg, mut gutter_bg, mut gutter_fg, sign, sign_fg) = match kind {
                 LineKind::Context => (
                     gpui::transparent_black(),
                     Palette::gutter_bg(),
@@ -1491,6 +1571,11 @@ fn render_unified_row(
                     Palette::add_text(),
                 ),
             };
+            if is_diff_selected {
+                row_bg = Palette::accent_soft_bg();
+                gutter_bg = Palette::accent_soft_bg();
+                gutter_fg = Palette::accent_text();
+            }
 
             let styled = if line.highlights.is_empty() {
                 StyledText::new(line.text.clone())
@@ -1498,26 +1583,63 @@ fn render_unified_row(
                 StyledText::new(line.text.clone()).with_highlights(line.highlights.clone())
             };
 
+            let h_idx = *hunk_idx;
+            let r_idx = *raw_line_idx;
+            let l_kind = *kind;
+
             div()
                 .id(SharedString::from(format!("uni-row-{ix}")))
                 .h(px(row_height))
                 .w_full()
                 .bg(row_bg)
-                .when(is_line_selected, |el| {
+                .when(is_line_selected && !is_diff_selected, |el| {
                     el.border_b_1().border_color(Palette::accent_soft_border())
                 })
+                .when(l_kind != LineKind::Context, |el| el.cursor_pointer())
                 .flex()
                 .items_center()
                 .overflow_hidden()
                 .font_family("Menlo")
                 .text_size(px(font_size))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_line_no = line_target;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.handle_diff_line_click(
+                            h_idx,
+                            r_idx,
+                            l_kind,
+                            line_target,
+                            ev.modifiers,
+                            cx,
+                        );
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_diff_context_menu(
+                            h_idx,
+                            (l_kind != LineKind::Context).then_some(r_idx),
+                            ev.position,
+                            cx,
+                        );
+                    }),
+                )
                 .child(
                     div()
-                        .w(px(40.0))
+                        .w(px(2.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(if is_diff_selected {
+                            Palette::accent_text()
+                        } else {
+                            gutter_bg
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(38.0))
                         .h_full()
                         .flex_shrink_0()
                         .bg(gutter_bg)
@@ -1631,6 +1753,15 @@ fn render_hunk_header(
                 this.focus_hunk(hunk_idx, cx);
             }
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if let Some(hunk_idx) = click_hunk_idx {
+                    cx.stop_propagation();
+                    this.open_diff_context_menu(hunk_idx, None, ev.position, cx);
+                }
+            }),
+        )
         .child(
             div()
                 .w(px(3.0))

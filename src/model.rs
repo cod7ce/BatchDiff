@@ -352,6 +352,7 @@ pub struct RawDiffLine {
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
     pub content: String,
+    pub no_newline: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +360,7 @@ pub struct RawHunk {
     pub header: String,
     pub old_start: usize,
     pub old_count: usize,
+    pub new_start: usize,
     pub lines: Vec<RawDiffLine>,
 }
 
@@ -394,6 +396,8 @@ pub struct SplitCell {
     pub kind: LineKind,
     pub line: HighlightedLine,
     pub is_continuation: bool,
+    pub hunk_idx: usize,
+    pub raw_line_idx: usize,
 }
 
 /// A single virtualized row in Unified mode.
@@ -409,6 +413,8 @@ pub enum UnifiedRow {
         new_line: Option<usize>,
         line: HighlightedLine,
         is_continuation: bool,
+        hunk_idx: usize,
+        raw_line_idx: usize,
     },
     Notice(String),
 }
@@ -426,6 +432,7 @@ pub struct RenderedFileDiff {
     pub key: FileKey,
     pub scope: DiffScope,
     pub context_lines: usize,
+    pub raw_hunks: Vec<RawHunk>,
     pub split_rows: Vec<SplitRow>,
     pub unified_rows: Vec<UnifiedRow>,
     pub split_hunk_indices: Vec<usize>,

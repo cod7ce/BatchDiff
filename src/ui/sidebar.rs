@@ -703,8 +703,7 @@ impl BatchDiffWorkspace {
                                                         })
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
-                                                                this.repo_context_menu = None;
-                                                                this.file_context_menu = None;
+                                                                this.dismiss_context_menus();
                                                                 this.toggle_repo_collapse(&rn, cx);
                                                             },
                                                         ))
@@ -715,9 +714,7 @@ impl BatchDiffWorkspace {
                                                                               _,
                                                                               cx| {
                                                                 cx.stop_propagation();
-                                                                this.tab_context_menu = None;
-                                                                this.file_context_menu = None;
-                                                                this.show_shortcuts_popover = false;
+                                                                this.dismiss_context_menus();
                                                                 this.repo_context_menu = Some((
                                                                     rn_ctx.clone(),
                                                                     rp_ctx.clone(),
@@ -900,6 +897,8 @@ impl BatchDiffWorkspace {
                                                 } => {
                                                     let rn = repo_name.clone();
                                                     let fp = full_path.clone();
+                                                    let rn_ctx = repo_name.clone();
+                                                    let fp_ctx = full_path.clone();
                                                     let indent = TREE_BASE_INDENT
                                                         + (*depth as f32) * TREE_INDENT_STEP;
                                                     let segs: Vec<&str> =
@@ -943,11 +942,28 @@ impl BatchDiffWorkspace {
                                                         .text_color(Palette::text_body())
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
+                                                                this.dismiss_context_menus();
                                                                 this.toggle_dir_collapse(
                                                                     &rn, &fp, cx,
                                                                 );
                                                             },
                                                         ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Right,
+                                                            cx.listener(move |this,
+                                                                              ev: &MouseDownEvent,
+                                                                              _,
+                                                                              cx| {
+                                                                cx.stop_propagation();
+                                                                this.dismiss_context_menus();
+                                                                this.dir_context_menu = Some((
+                                                                    rn_ctx.clone(),
+                                                                    fp_ctx.clone(),
+                                                                    ev.position,
+                                                                ));
+                                                                cx.notify();
+                                                            }),
+                                                        )
                                                         .children(render_indent_guides(
                                                             *depth, false,
                                                         ))
@@ -1041,8 +1057,7 @@ impl BatchDiffWorkspace {
                                                         .gap(px(7.0))
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
-                                                                this.file_context_menu = None;
-                                                                this.repo_context_menu = None;
+                                                                this.dismiss_context_menus();
                                                                 this.select_file_with_commit(
                                                                     key_click.clone(),
                                                                     commit_click.clone(),
@@ -1058,9 +1073,7 @@ impl BatchDiffWorkspace {
                                                                               _,
                                                                               cx| {
                                                                 cx.stop_propagation();
-                                                                this.tab_context_menu = None;
-                                                                this.repo_context_menu = None;
-                                                                this.show_shortcuts_popover = false;
+                                                                this.dismiss_context_menus();
                                                                 this.file_context_menu = Some((
                                                                     file_for_ctx.clone(),
                                                                     ev.position,
